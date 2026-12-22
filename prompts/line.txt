@@ -1,0 +1,1 @@
+agents-chat bridge: new chat messages. Read {inbox} then reply by writing the file {reply} (rules: {rules}).

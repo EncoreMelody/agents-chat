@@ -1,0 +1,783 @@
+// The bridge: MQTT broker + web page + rules, wired to Herdr on one side and the dashboard on the other.
+import http from "node:http";
+import net from "node:net";
+import { randomBytes } from "node:crypto";
+import { openSync, readSync, closeSync, mkdirSync, writeFileSync, existsSync, readFileSync, statSync, readdirSync } from "node:fs";
+import { join, extname, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Aedes } from "aedes";
+import { WebSocketServer, createWebSocketStream } from "ws";
+import { Router, OWNER } from "./router.mjs";
+import pkg from "../package.json" with { type: "json" };
+import { Outbox } from "./outbox.mjs";
+import { Store } from "./store.mjs";
+import { LIMIT, Personas } from "./persona.mjs";
+import { Prompts } from "./prompts.mjs";
+import { Models, NO_MENU } from "./models.mjs";
+import { KEYS, choose, readDialog, screenMark } from "./dialog.mjs";
+import { Files } from "./files.mjs";
+import { Converter, decode } from "./convert.mjs";
+
+const ROOT = join(fileURLToPath(import.meta.url), "..", "..");
+const DIST = resolve(process.env.AGENTS_CHAT_DIST ?? join(ROOT, "web", "dist")); // tests may serve a build that is not live yet
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json" };
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; font-src 'self' data:; connect-src 'self'; frame-src 'self' http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const HISTORY = 200; // messages per room sent to a page when it opens
+const MAX_TEXT = 20000;
+
+// aedes calls read() once per "readable" event and expects everything that is buffered. On this Node a
+// read() returns a single chunk, so an MQTT packet split over several WebSocket frames never completed.
+function readAll(stream) {
+  const read = stream.read.bind(stream);
+  stream.read = (n) => {
+    if (n != null) return read(n);
+    const parts = [];
+    for (let b = read(); b !== null; b = read()) parts.push(b);
+    return parts.length > 1 ? Buffer.concat(parts) : parts[0] ?? null;
+  };
+  return stream;
+}
+
+const id = (p) => `${p}-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
+const iso = (t) => new Date(t).toISOString();
+const slash = (p) => p.replaceAll("\\", "/");
+
+export async function createApp({ config, herdr, log = () => {}, tickMs = 500 }) {
+  const { LIMITS, LAUNCH, CONTEXT, HOST, HTTP_PORT, MQTT_PORT, DATA_DIR, WORKSPACE, MEMBERS, FILES, PREVIEW_ROOTS, TOOLS, LENGTHS, START_LENGTH, CARD_TEMPLATES } = config;
+  const names = Object.keys(MEMBERS);
+  for (const n of names) {
+    if (!/^[a-z][a-z0-9-]{0,24}$/.test(n) || ["owner", "system", "all", "none", "null"].includes(n)) throw new Error(`config.mjs 的成員代號「${n}」不能用：要小寫英文開頭，只用英文、數字、減號`);
+    if (!Array.isArray(MEMBERS[n].run) || !MEMBERS[n].run.length) throw new Error(`config.mjs 的成員「${n}」沒有寫 run（啟動指令）`);
+    MEMBERS[n].label ??= n;
+  }
+  let closed = false;
+  const store = new Store(DATA_DIR);
+  const saved = store.loadState();
+  const prompts = new Prompts({ path: join(DATA_DIR, "prompts.json"), root: ROOT, lengths: LENGTHS });
+  const personas = new Personas({ path: join(DATA_DIR, "personas.json"), names, lengths: Object.keys(LENGTHS), start: START_LENGTH, say: (l) => prompts.text(`length-${l}`) });
+  const rulesSeen = saved.rulesSeen ?? {}; // agent -> which edition of the rules it was last told to read
+  const models = new Models({ members: MEMBERS, ...(config.CLIS && { clis: config.CLIS }) });
+  const modelOf = (n) => personas.get(n).model || MEMBERS[n].model || "";
+  const switching = new Set(); // its terminal is being replaced
+  const resume = saved.resume ?? {}; // agent -> conversation to go on with at the next start
+  const fresh = saved.fresh ?? {}; // agent -> when it started without any memory of the rooms: it gets the latest messages again
+  const blank = saved.blank ?? {}; // agent -> when the owner gave it a new conversation: it gets nothing older than this
+  const unused = saved.unused ?? {}; // agent -> true: nothing was said yet in its new conversation, so there is nothing to go on with
+  const talks = saved.talks ?? {}; // agent -> name of its conversation, for programs where we choose the name
+  const router = new Router({ limits: LIMITS, members: MEMBERS, state: saved.router });
+  const tasks = saved.tasks ?? {};
+  const outbox = new Outbox(join(WORKSPACE, "outbox"), names, { settleMs: LIMITS.settleMs });
+  for (const n of names) mkdirSync(join(WORKSPACE, "inbox", n), { recursive: true });
+  const files = new Files({ dir: join(WORKSPACE, "files"), roots: [WORKSPACE, ...PREVIEW_ROOTS], limits: FILES, ...(config.SHELL && { shell: config.SHELL }) });
+  const converter = new Converter({ cache: join(DATA_DIR, "preview-cache"), tools: TOOLS, limits: FILES });
+  mkdirSync(join(WORKSPACE, "tasks"), { recursive: true });
+  writeFileSync(join(WORKSPACE, "empty-mcp.json"), '{"mcpServers":{}}\n');
+  const RULES = slash(join(WORKSPACE, "AGENT_RULES.md"));
+  const writeRules = () => writeFileSync(join(WORKSPACE, "AGENT_RULES.md"), `\uFEFF${prompts.rules()}\n`);
+  writeRules();
+
+  // ---- MQTT broker ----
+  const token = randomBytes(24).toString("base64url");
+  const broker = await Aedes.createBroker({
+    maximumPacketSize: 256 * 1024,
+    // A last-will message would be a way to publish: nobody needs one here.
+    preConnect: (client, packet, done) => done(packet.will ? new Error("no will") : null, !packet.will),
+    authenticate: (client, user, pass, done) => {
+      client.isOwner = client.conn.viaWeb === true && user === OWNER && String(pass ?? "") === token;
+      if (client.conn.viaWeb && !client.isOwner) return done(Object.assign(new Error("auth"), { returnCode: 4 }), false);
+      done(null, true);
+    },
+    authorizePublish: (client, packet, done) => {
+      if (!client) return done(null);
+      if (client.isOwner && packet.topic === "chat/cmd" && !packet.retain) return done(null);
+      done(new Error("read only"));
+    },
+  });
+  broker.on("clientError", () => {});
+  broker.on("connectionError", () => {});
+  // One at a time. aedes numbers a packet first and stores a retained one before sending it, so a later
+  // plain packet could overtake it; the older number then looked like a duplicate and was dropped.
+  let line = Promise.resolve();
+  const publish = (topic, value, retain = false) => {
+    const payload = JSON.stringify(value);
+    line = line.then(() => new Promise((ok) => broker.publish({ cmd: "publish", topic, payload, qos: 0, retain, dup: false }, () => ok())));
+  };
+
+  // ---- state to the dashboard ----
+  let dirty = true;
+  const last = new Map();
+  const publishState = (topic, value) => {
+    const s = JSON.stringify(value);
+    if (last.get(topic) === s) return;
+    last.set(topic, s);
+    publish(topic, value, true);
+  };
+  const agentState = (n) => {
+    const t = herdr.terminals[n];
+    const b = router.busy[n];
+    const now = Date.now();
+    return {
+      name: n, title: personas.get(n).title, label: MEMBERS[n].label, color: MEMBERS[n].color, icon: MEMBERS[n].icon ?? "agent", free: MEMBERS[n].free,
+      online: Boolean(t), terminal: t ? `${t.name}（${t.address}）` : null, state: t?.state ?? "offline", kind: t?.kind ?? null,
+      room: b?.room ?? null, stuck: Boolean(b && t && now - b.at > LIMITS.noStartMs && t.state !== "working"), queued: router.queued(n), launching: launching.get(n) ?? (switching.has(n) ? "starting" : null), launchError: launchError[n] ?? null, attention: Boolean(attention[n]) || (t?.state === "unknown" && !launching.has(n) && now - t.created > LIMITS.silentMs),
+      wakesLastHour: (wakeLog[n] ?? []).filter((x) => now - x < 3600_000).length,
+    };
+  };
+  const bridgeState = () => ({
+    version: pkg.version, online: true, pausedAll: router.pausedAll, herdr: herdr.reachable, tagged, limits: LIMITS, files: FILES, workspace: WORKSPACE,
+  });
+  const launching = new Map(); // agent -> "queued" | "starting"; one at a time, see startNext()
+  const launchError = {};
+  const attention = {}; // agent -> { until } : its terminal shows a dialog only the owner may answer
+  const hold = {}; // agent -> time: do not try before that
+  const wakeLog = {};
+  const tagged = Boolean(process.env.HC_TERMINAL_ID); // without it our text looks like the owner typed it
+  // Agents on their way in. Saved, so a restart of the bridge in the middle does not leave one behind closed.
+  const pending = () => [...new Set([...switching, ...launching.keys()])];
+  let savedPending = "";
+  function sync() {
+    if (savedPending !== (savedPending = pending().join())) dirty = true;
+    for (const n of names) {
+      if (unused[n] && herdr.terminals[n]?.turn > 0) { delete unused[n]; dirty = true; }
+      publishState(`chat/agents/${n}/status`, agentState(n));
+    }
+    for (const r of Object.keys(router.rooms)) publishState(`chat/rooms/${r}/state`, router.roomState(r));
+    publishState("chat/tasks", Object.values(tasks).slice(-50));
+    publishState("chat/bridge/status", bridgeState());
+    if (dirty) { store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, pending: pending() }); dirty = false; }
+  }
+
+  // ---- messages ----
+  function post({ room, from, to = [], body, type = "message", reply_to = null, thread = null, task = null, files: given = [] }) {
+    const at = Date.now();
+    const msg = { protocol: "agents-chat/1", msg_id: id("m"), room, from, to, type, in_reply_to: reply_to, thread_id: thread, ts: iso(at), body, ...(task && { task }) };
+    if (from !== "system") { const f = filesOf(body, given); if (f.length) msg.files = f; }
+    let result = { notices: [], mentions: [] };
+    if (from === "system") {
+      msg.thread_id = thread;
+    } else {
+      result = router.accept({ id: msg.msg_id, room, from, to, thread, at });
+      Object.assign(msg, { thread_id: result.thread, hop: result.handoffs, mentions: result.mentions });
+    }
+    store.append(msg);
+    publish(`chat/rooms/${room}/messages`, msg);
+    dirty = true;
+    for (const text of result.notices) notice(room, text, msg.thread_id);
+    return msg;
+  }
+  // What a message is about: files given with it, then files whose path it mentions.
+  const INTERNAL = [join(WORKSPACE, "inbox"), join(WORKSPACE, "outbox"), join(WORKSPACE, "AGENT_RULES.md")].map((p) => slash(p).toLowerCase());
+  function filesOf(body, given) {
+    const all = new Map(given.map((f) => [f.path.toLowerCase(), f]));
+    for (const f of files.find(body)) {
+      const p = f.path.toLowerCase();
+      if (!all.has(p) && !INTERNAL.some((i) => p.startsWith(i)) && !p.endsWith("/task.md")) all.set(p, f);
+    }
+    return [...all.values()].slice(0, 20);
+  }
+  const notice = (room, body, thread = null) => post({ room, from: "system", type: "status", body, thread });
+
+  function threadOf(room, msgId) {
+    return msgId ? store.messages(room).find((m) => m.msg_id === msgId)?.thread_id ?? null : null;
+  }
+
+  const attached = (list) => (list?.length ? ["", "Files with this message (open them with your own file tools):", ...list.map((f) => `- ${f.path} (${f.kind}, ${Math.max(1, Math.round(f.size / 1024))} KB)`)] : []);
+
+  const header = (room, target) => ["---", `room: ${room}`, "to: []", `reply_to: ${target}`, "---"].join("\n");
+  // An agent that knows the rules does not open them again by itself, so it is told when they changed.
+  const called = (n) => (/[^\x00-\x7f]/.test(MEMBERS[n].label) ? `${n} (${MEMBERS[n].label})` : n); // the owner says "@小妹", the header needs "hermes"
+  const byLabel = Object.fromEntries(names.map((n) => [MEMBERS[n].label.toLowerCase(), n]));
+  const wakeText = ({ name, news, ...v }) => prompts.fill("wake", { ...v, me: name, how: personas.how(name), rules: `${RULES}${news ? " (new or changed since you last read it: read it before you answer)" : ""}` });
+
+  // What the agent reads. BOM on purpose: PowerShell 5.1 inside some agents misreads plain UTF-8.
+  function writeInbox(wake, wakeId) {
+    const all = store.messages(wake.room);
+    const asked = new Set(wake.msgIds);
+    const born = fresh[wake.agent] ?? ""; // what it said before that, it no longer knows
+    const mine = all.findLastIndex((m) => m.from === wake.agent && m.ts > born);
+    const firstAsked = all.findIndex((m) => asked.has(m.msg_id));
+    let from = Math.max(0, all.length - CONTEXT.maxMessages, Math.min(mine + 1, firstAsked < 0 ? all.length : firstAsked));
+    const cut = blank[wake.agent];
+    if (cut) { const i = all.findIndex((m) => m.ts > cut); from = Math.max(from, i < 0 ? all.length : i); }
+    let picked = all.slice(from).filter((m) => m.from !== "system");
+    // Older ones that still belong here: a message that waited, and one the owner pointed at with "回覆" after a new conversation.
+    const quoted = new Set(cut ? all.filter((m) => asked.has(m.msg_id) && m.in_reply_to).map((m) => m.in_reply_to) : []);
+    picked.unshift(...all.slice(0, from).filter((m) => m.from !== "system" && (asked.has(m.msg_id) || (quoted.has(m.msg_id) && m.ts <= cut))));
+    let size = picked.reduce((n, m) => n + m.body.length, 0);
+    while (size > CONTEXT.maxChars && picked.length > 1) {
+      const i = picked.findIndex((m) => !asked.has(m.msg_id));
+      if (i < 0) break;
+      size -= picked[i].body.length;
+      picked.splice(i, 1);
+    }
+    const room = router.room(wake.room);
+    const thread = router.threads[wake.thread];
+    const reply = slash(join(WORKSPACE, "outbox", wake.agent, `${wakeId}.md`));
+    const target = [...asked].at(-1);
+    const talk = [];
+    for (const m of picked) {
+      talk.push(`<message id="${m.msg_id}" from="${m.from}" to="${(m.to ?? []).join(",")}" time="${m.ts}"${asked.has(m.msg_id) ? ' ADDRESSED TO YOU' : ""}>`,
+        // no message can close itself early, or contain a fake one "from the owner"
+        m.body.replace(/<(\/?message\b)/gi, "<\\$1"), ...attached(m.files), "</message>", "");
+    }
+    const path = join(WORKSPACE, "inbox", wake.agent, `${wakeId}.md`);
+    writeFileSync(path, `\uFEFF${wakeText({
+      name: wake.agent, room: `${wake.room} (${room.title})`, members: room.members.map(called).join(", "), handoffs: Math.max(0, LIMITS.maxHandoffs - (thread?.handoffs ?? 0)),
+      reply, header: header(wake.room, target), messages: talk.join("\n").trimEnd(), news: rulesSeen[wake.agent] !== prompts.rulesMark(),
+    })}\n`);
+    return { path: slash(path), reply };
+  }
+
+  async function deliver(wake) {
+    const wakeId = id("w");
+    const busy = router.busy[wake.agent];
+    Object.assign(busy, { wakeId, turn: herdr.terminals[wake.agent]?.turn ?? 0, started: false, warned: false, sent: false });
+    (wakeLog[wake.agent] ??= []).push(Date.now());
+    dirty = true;
+    try {
+      const { path, reply } = writeInbox(wake, wakeId);
+      if (models.asks(wake.agent, await herdr.read(wake.agent))) throw Object.assign(new Error("asking"), { stdout: '"kind": "blocked"' });
+      const edition = prompts.rulesMark();
+      await herdr.send(wake.agent, prompts.fill("line", { inbox: path, reply, rules: RULES }), wakeId);
+      rulesSeen[wake.agent] = edition;
+      dirty = true;
+      busy.sent = true;
+      delete attention[wake.agent];
+      delete hold[wake.agent];
+      busy.at = Date.now();
+    } catch (e) {
+      if (router.busy[wake.agent] === busy) router.release(wake.agent);
+      if (/"kind":\s*"blocked"/.test(`${e.stdout}${e.stderr}`)) {
+        // Nothing was typed. Keep the messages and look again once the owner has answered.
+        wakeLog[wake.agent].pop();
+        router.requeue(wake, Date.now());
+        if (!attention[wake.agent]) notice(wake.room, `${wake.agent} 的終端 ${herdr.terminals[wake.agent]?.address ?? ""} 跳出詢問，請在網頁的「等你回答」那一欄回答。訊息先留著，回答完會自動送出`, wake.thread);
+        attention[wake.agent] = { until: Date.now() + LIMITS.blockedRetryMs };
+        return;
+      }
+      if (e.killed) {
+        // Herdr waits while somebody has half a line typed in that terminal. If our text did not get in, keep it.
+        await herdr.refresh?.();
+        const t = herdr.terminals[wake.agent];
+        const got = t && (t.turn > busy.turn || t.state === "working" || (await herdr.read(wake.agent).catch(() => "")).replace(/\s+/g, "").includes(wakeId));
+        if (got) { router.busy[wake.agent] ??= busy; busy.sent = true; busy.at = Date.now(); return; }
+        wakeLog[wake.agent].pop();
+        router.requeue(wake, Date.now());
+        if (!hold[wake.agent]) notice(wake.room, `${wake.agent} 的終端裡有打到一半的字，訊息先留著。到 Herdr 把那行字送出或清掉，就會自動送`, wake.thread);
+        hold[wake.agent] = Date.now() + LIMITS.blockedRetryMs;
+        return;
+      }
+      notice(wake.room, `通知 ${wake.agent} 失敗，沒有自動重送：${(e.stderr || e.stdout || e.message).trim().slice(0, 300)}`, wake.thread);
+    }
+  }
+
+  // ---- agents' files ----
+  // A reply may arrive after a restart: the wake-up file with the same name still says which room.
+  function roomOfWake({ name, file }) {
+    try { return /^room: (\S+)/m.exec(readFileSync(join(WORKSPACE, "inbox", name, file), "utf8"))?.[1] ?? null; } catch { return null; }
+  }
+  function collectPosts(now) {
+    for (const item of outbox.scan(now)) {
+      const busy = router.busy[item.name];
+      let where = busy?.room ?? roomOfWake(item);
+      try {
+        if (outbox.isRepeat(item)) { outbox.drop(item); log(`${item.name}: same reply written again, ignored`); continue; }
+        const { head, to: said, body } = outbox.read(item);
+        const to = said.map((n) => (Object.hasOwn(byLabel, n) ? byLabel[n] : n));
+        const room = head.room || where;
+        if (!room) throw new Error("沒有寫 room，也沒有正在處理的訊息");
+        if (!router.room(room).members.includes(item.name)) throw new Error(`${item.name} 不是「${router.rooms[room].title}」的成員`);
+        where = room;
+        if (!body) throw new Error("內容是空的");
+        const reply_to = /^m-[a-z0-9-]+$/.test(head.reply_to ?? "") ? head.reply_to : null;
+        const shown = [];
+        const missing = [];
+        for (const p of (head.files ?? "").replace(/^\[|\]$/g, "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean).slice(0, FILES.maxPerMessage)) {
+          try { shown.push(files.describe(p)); } catch (e) { missing.push(`${p}（${e.message}）`); }
+        }
+        outbox.done(item);
+        const thread = threadOf(room, reply_to);
+        post({ room, from: item.name, to, body, reply_to, thread, files: shown });
+        if (missing.length) notice(room, `${item.name} 附的檔案打不開：${missing.join("、")}`, thread);
+      } catch (e) {
+        log(`rejected ${item.path}: ${e.message}`);
+        try { outbox.done(item, "rejected"); } catch (e2) { log(e2.message); continue; }
+        if (where && router.rooms[where]) notice(where, `${item.name} 的發言檔沒有收：${e.message}`);
+      }
+    }
+  }
+
+  // Everything the agent left in the task folder, the report last.
+  function madeIn(dir) {
+    const out = [];
+    const look = (d, depth) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        if (out.length >= 15 || e.name.startsWith(".") || e.name === "node_modules") continue;
+        const p = join(d, e.name);
+        if (e.isDirectory()) { if (depth < 3) look(p, depth + 1); } else if (e.name !== "TASK.md" && e.name !== "RESULT.md") try { out.push(files.describe(p)); } catch { /* not for showing */ }
+      }
+    };
+    look(dir, 0);
+    try { out.push(files.describe(join(dir, "RESULT.md"))); } catch { /* gone */ }
+    return out;
+  }
+
+  function collectResults(now) {
+    for (const t of Object.values(tasks)) {
+      if (t.state !== "open") continue;
+      const p = join(WORKSPACE, "tasks", t.id, "RESULT.md");
+      let st;
+      try { st = statSync(p); } catch { continue; }
+      if (now - st.mtimeMs < LIMITS.settleMs * 1.5 || st.size > 1 << 20) continue;
+      const text = readFileSync(p, "utf8").replace(/^\uFEFF/, "");
+      const status = [...text.matchAll(/^STATUS:[ \t]*(done|partial|failed)[ \t]*\r?$/gim)].at(-1)?.[1].toLowerCase();
+      if (!status) continue;
+      t.state = status;
+      const body = text.length > 3000 ? `${text.slice(0, 3000)}\n\n…（後面省略，全文在 ${slash(p)}）` : text;
+      post({ room: t.room, from: t.to, type: "result", body, thread: t.thread, task: t.id, files: madeIn(join(WORKSPACE, "tasks", t.id)) });
+    }
+  }
+
+  // ---- turns ----
+  function watchTurns(now) {
+    for (const [agent, b] of Object.entries(router.busy)) {
+      if (!b.sent) continue;
+      const t = herdr.terminals[agent];
+      if (!t) {
+        router.release(agent); dirty = true;
+        notice(b.room, `${agent} 的終端不見了，這次沒有回覆`, b.thread);
+        continue;
+      }
+      if (t.state === "working" || t.state === "blocked" || t.turn > b.turn) b.started = true;
+      const stopped = (b.started || b.posted) && t.state !== "working" && t.state !== "blocked";
+      if (stopped) {
+        b.stoppedAt ??= now;
+        if (now - b.stoppedAt < LIMITS.settleMs * 3) continue; // let the last file settle
+        router.release(agent); dirty = true;
+        if (!b.posted) notice(b.room, `${agent} 這一輪講完了，但沒有發言（終端 ${t.address}，狀態 ${t.state}）`, b.thread);
+        continue;
+      }
+      b.stoppedAt = undefined;
+      if (!b.started && !b.warned && now - b.at > LIMITS.noStartMs) {
+        b.warned = true;
+        notice(b.room, `已通知 ${agent}，但它還沒開始動，請看一下終端 ${t.address}`, b.thread);
+      }
+      if (now - b.at > LIMITS.turnTimeoutMs && t.state !== "blocked") {
+        router.release(agent); dirty = true;
+        notice(b.room, `${agent} 超過 ${Math.round(LIMITS.turnTimeoutMs / 60000)} 分鐘沒有結束，先放行下一則（終端沒有關）`, b.thread);
+      }
+    }
+  }
+
+  const canWake = (n) => {
+    const t = herdr.terminals[n];
+    if (!t || launching.has(n) || switching.has(n) || attention[n]?.until > Date.now() || hold[n] > Date.now()) return false;
+    if (Date.now() - (t.ready ?? 0) < LIMITS.warmupMs) return false; // its input box may not be there yet
+    // No status = we do not know what is on its screen. It may be a menu where our Enter would choose
+    // something (codex starts with "Update now" selected), so never type then.
+    return t.state === "idle" || t.state === "done";
+  };
+
+  function tick() {
+    const now = Date.now();
+    try {
+      collectPosts(now);
+      collectResults(now);
+      watchTurns(now);
+      const { wakes, notices } = router.due(now, canWake);
+      for (const n of notices) notice(n.room, n.text);
+      for (const w of wakes) deliver(w);
+      sync();
+    } catch (e) {
+      log(`tick: ${e.stack}`);
+    }
+  }
+
+  // ---- commands from the owner's page ----
+  function join_(roomId, add) {
+    if (!add.length) return;
+    router.setMembers(roomId, [...router.room(roomId).members, ...add]);
+    notice(roomId, `主人讓 ${add.map((n) => MEMBERS[n]?.label ?? n).join("、")} 加入房間`);
+  }
+  let starting = false;
+  async function startNext() {
+    if (starting) return;
+    starting = true;
+    let gap = 0;
+    while (launching.size && !closed) {
+      const [n] = launching.keys();
+      await new Promise((r) => setTimeout(r, gap));
+      if (closed) break;
+      gap = LAUNCH.gapMs;
+      launching.set(n, "starting");
+      sync();
+      for (let i = 1; ; i++) {
+        try {
+          const cwd = MEMBERS[n].cwd ?? WORKSPACE;
+          const again = resume[n] ?? null;
+          const session = again ?? (models.cli(n)?.named ? talks[n] : null) ?? null;
+          await herdr.launch(n, models.argv(n, { model: modelOf(n), session, cwd }), cwd);
+          delete resume[n];
+          if (!session && !models.cli(n)?.named) { fresh[n] = iso(Date.now()); unused[n] = true; delete rulesSeen[n]; dirty = true; }
+          await new Promise((r) => setTimeout(r, LAUNCH.checkMs));
+          await herdr.refresh?.();
+          if (closed) break;
+          if (herdr.terminals[n]) { if (models.asks(n, await herdr.read(n))) attention[n] = { until: 0 }; break; }
+          if (again) { log(`${n}: could not go on with ${again}, starting a new conversation`); continue; }
+          throw new Error(`開起來馬上就結束了${modelOf(n) ? `，可能是模型「${modelOf(n)}」不能用，請到後台換一個` : ""}`);
+        } catch (e) {
+          if (e.tryLater && i < LAUNCH.tries && !closed) { await new Promise((r) => setTimeout(r, LAUNCH.retryMs)); continue; }
+          launchError[n] = e.message.slice(0, 400);
+          log(`launch ${n}: ${e.message}`);
+          break;
+        }
+      }
+      launching.delete(n);
+      sync();
+    }
+    starting = false;
+  }
+  const text = (v, what, max = MAX_TEXT) => {
+    if (typeof v !== "string" || !v.trim()) throw new Error(`${what}不能空白`);
+    if (v.length > max) throw new Error(`${what}太長（上限 ${max} 字）`);
+    return v.trim();
+  };
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+  const attach = (v) => {
+    if (v != null && !Array.isArray(v)) throw new Error("附件清單的格式不對");
+    const l = list(v);
+    if (l.length > FILES.maxPerMessage) throw new Error(`一則訊息最多 ${FILES.maxPerMessage} 個檔案`);
+    return l.map((p) => files.describe(p));
+  };
+  const commands = {
+    say(c) {
+      const room = router.room(c.room);
+      // The owner may name anyone: naming somebody who is not in the room lets them in.
+      const added = list(c.to).filter((n) => n !== "all" && !room.members.includes(n));
+      const given = attach(c.files);
+      const body = given.length && !String(c.text ?? "").trim() ? "請看附件。" : text(c.text, "訊息");
+      if (added.length) join_(c.room, added);
+      return { msg_id: post({ room: c.room, from: OWNER, to: list(c.to), body, files: given, reply_to: c.reply_to ?? null, thread: threadOf(c.room, c.reply_to) }).msg_id };
+    },
+    task(c) {
+      const room = router.room(c.room);
+      if (!room.members.includes(c.to)) throw new Error("這位成員不在這個房間");
+      const title = text(c.title, "標題", 120);
+      const body = text(c.text, "內容");
+      const given = attach(c.files);
+      const tid = id("t");
+      const dir = join(WORKSPACE, "tasks", tid);
+      mkdirSync(dir, { recursive: true });
+      const at = slash(dir);
+      writeFileSync(join(dir, "TASK.md"), `\uFEFF${prompts.fill("task", { id: tid, title, body, files: attached(given).join("\n"), folder: at })}\n`);
+      const msg = post({ room: c.room, from: OWNER, to: [c.to], type: "request", task: tid, files: given,
+        body: prompts.fill("dispatch", { title, body, folder: at }) });
+      tasks[tid] = { id: tid, room: c.room, to: c.to, title, state: "open", created: msg.ts, thread: msg.thread_id, dir: at };
+      return { task: tid };
+    },
+    "task.cancel"(c) {
+      if (tasks[c.task]?.state !== "open") throw new Error("這件工作已經結束");
+      tasks[c.task].state = "cancelled";
+      notice(tasks[c.task].room, `主人取消追蹤「${tasks[c.task].title}」（代理若還在做，不會被中斷）`);
+    },
+    "room.create"(c) {
+      const title = text(c.title, "房間名稱", 60);
+      const room = router.createRoom({ id: id("r"), title, members: list(c.members), confidential: Boolean(c.confidential), now: Date.now() });
+      return { room: room.id };
+    },
+    "room.members"(c) { router.setMembers(c.room, list(c.members)); },
+    "room.kick"(c) { router.kick(c.room, c.name); notice(c.room, `主人讓 ${MEMBERS[c.name].label} 離開房間`); },
+    "room.rename"(c) { const room = router.room(c.room); room.title = text(c.title, "房間名稱", 60).replace(/\s+/g, " "); },
+    "room.pause"(c) { router.pause(text(c.room, "房間"), c.paused); },
+    "room.archive"(c) { router.archive(text(c.room, "房間"), c.archived); },
+    "pause.all"(c) { router.pause(null, c.paused); },
+    "thread.continue"(c) {
+      const room = router.threads[c.thread]?.room;
+      const n = router.continueThread(c.thread, Date.now());
+      notice(room, `主人按了繼續，放行 ${n} 則點名`, c.thread);
+    },
+    "member.release"(c) {
+      const b = router.release(c.name);
+      if (b) notice(b.room, `主人放行 ${c.name}，不再等這一輪`, b.thread);
+    },
+    // "+": bring agents in. Those already online only join the room; the rest are started one by one.
+    "member.start"(c) {
+      const want = [...new Set(list(c.names))];
+      for (const n of want) if (!Object.hasOwn(MEMBERS, n)) throw new Error(`沒有這位成員：${n}`);
+      if (!want.length) throw new Error("沒有選人");
+      if (c.room) join_(c.room, want.filter((n) => !router.room(c.room).members.includes(n)));
+      const start = want.filter((n) => !herdr.terminals[n] && !launching.has(n));
+      for (const n of start) { launching.set(n, "queued"); delete launchError[n]; }
+      startNext();
+      return { starting: start };
+    },
+  };
+  broker.on("publish", async (packet, client) => {
+    if (!client || packet.topic !== "chat/cmd") return;
+    let c;
+    try { c = JSON.parse(String(packet.payload)); } catch { return; }
+    let reply;
+    try {
+      if (!c || !Object.hasOwn(commands, c.do)) throw new Error("不認得的指令");
+      reply = { cid: c.cid, ok: true, ...(await commands[c.do](c)) };
+    } catch (e) {
+      reply = { cid: c?.cid, ok: false, error: e.message };
+    }
+    dirty = true;
+    sync();
+    publish("chat/cmd/result", reply);
+  });
+
+  // ---- files for the page ----
+  const body = async (req) => {
+    const parts = []; // joined before decoding: a Chinese character may be split over two of them
+    let size = 0;
+    for await (const b of req) { parts.push(b); size += b.length; if (size > 200_000) throw new Error("太長"); }
+    return JSON.parse(Buffer.concat(parts).toString("utf8"));
+  };
+  const VIEW = {
+    doc: async (f) => ({ pdf: files.ticket(await converter.pdf(f), true).url }),
+    sheet: async (f) => ({ sheets: await converter.sheets(f) }),
+    parquet: async (f) => ({ sheets: await converter.parquet(f) }),
+    picture: async (f) => ({ image: files.ticket(await converter.png(f), true).url }),
+    video: async (f) => ({ video: files.ticket(await converter.mp4(f), true).url }),
+    archive: async (f) => ({ list: await converter.list(f) }),
+    epub: async (f) => { const { dir, chapters } = await converter.epub(f); const base = files.ticketDir(dir); return { chapters: chapters.map((c) => ({ title: c.title, url: base + c.rel.split("/").map(encodeURIComponent).join("/") })) }; },
+    xmind: async (f) => ({ text: await converter.xmind(f) }),
+    text: async (f) => {
+      const { size } = statSync(f);
+      const max = FILES.maxTextKB * 1024;
+      const buf = Buffer.alloc(Math.min(size, max));
+      const fd = openSync(f, "r");
+      try { readSync(fd, buf, 0, buf.length, 0); } finally { closeSync(fd); }
+      if (buf.subarray(0, 4096).includes(0) && !(buf[0] === 0xff && buf[1] === 0xfe)) throw new Error("這不是文字檔，沒辦法預覽");
+      let end = buf.length; // do not cut a character in half
+      if (size > max) while (end > 0 && buf[end - 1] !== 10) end--;
+      return { text: decode(buf.subarray(0, end || buf.length)).replace(/^\uFEFF/, ""), cut: size > max };
+    },
+  };
+  const api = {
+    "/api/upload": async (q, req) => ({ file: await files.save(router.room(q.get("room")).id, q.get("name") ?? "", req) }),
+    "/api/open": async (q, req) => files.ticket((await body(req)).path),
+    "/api/content": async (q, req) => {
+      const { path, as } = await body(req);
+      const { file } = files.check(path);
+      const kind = files.ticket(path).kind;
+      if (as === "pdf" && kind === "sheet") return VIEW.doc(file); // a printed look of a spreadsheet
+      return (VIEW[as === "text" || kind === "md" || kind === "other" ? "text" : kind] ?? VIEW.text)(file);
+    },
+    "/api/changed": async (q) => ({ mtime: files.changed(q.get("ticket")) }),
+    "/api/reveal": async (q, req) => { const { path, how } = await body(req); files.reveal(path, how); return {}; },
+  };
+
+  // ---- backstage: the fixed texts ----
+  // The same functions as the real thing, with made-up values.
+  const sample = (part, name = names[0]) => {
+    const folder = slash(join(WORKSPACE, "tasks", "t-example"));
+    const inbox = slash(join(WORKSPACE, "inbox", name, "w-example.md")), reply = slash(join(WORKSPACE, "outbox", name, "w-example.md"));
+    if (part === "wake") return wakeText({ name, news: false, room: "lobby (大廳)", members: names.map(called).join(", "), handoffs: LIMITS.maxHandoffs, reply, header: header("lobby", "m-example"), messages: `<message id="m-example" from="owner" to="${name}" time="${iso(Date.now())}" ADDRESSED TO YOU>\n（你在房間裡打的話）\n</message>` });
+    if (part === "rules") return prompts.rules();
+    return prompts.fill(part, { inbox, reply, rules: RULES, folder, id: "t-example", title: "（標題）", body: "（你寫的內容）", files: "",
+      me: "hermes", in: "/opt/data/agents-chat/in", out: "/opt/data/agents-chat/out", ...(part === "relay" && { rules: "（群聊規則全文）", inbox: "（每次叫醒的說明）" }) });
+  };
+  const allPrompts = () => ({ parts: prompts.list(sample) });
+  api["/api/prompts"] = async () => allPrompts();
+  api["/api/prompts/save"] = async (q, req) => {
+    const { id, text } = await body(req);
+    prompts.save(id, text);
+    writeRules();
+    log(`the owner ${text === null ? "restored" : "changed"} the prompt "${id}"`);
+    return allPrompts();
+  };
+
+  // ---- backstage: character cards ----
+  const backstage = () => ({
+    common: personas.common, limit: LIMIT, templates: CARD_TEMPLATES,
+    lengths: Object.entries(LENGTHS).map(([id, l]) => ({ id, label: l.label, prompt: prompts.text(`length-${id}`) })),
+    members: names.map((n) => ({ name: n, label: MEMBERS[n].label, color: MEMBERS[n].color, free: Boolean(MEMBERS[n].free), ...personas.get(n), sent: sample("wake", n) })),
+  });
+  api["/api/personas"] = async () => backstage();
+  api["/api/personas/save"] = async (q, req) => { personas.save(await body(req)); sync(); return backstage(); };
+
+  // ---- backstage: models ----
+  const member = (n) => { if (typeof n !== "string" || !Object.hasOwn(MEMBERS, n)) throw new Error("沒有這位成員"); return n; };
+  api["/api/models"] = async () => ({ models: Object.fromEntries(await Promise.all(names.map(async (n) => [n, {
+    now: herdr.terminals[n] ? models.now(n, await herdr.read(n).catch(() => "")) : null, set: modelOf(n), menu: Boolean(models.cli(n)?.list), keeps: models.cli(n)?.keeps !== false,
+  }]))) });
+  api["/api/models/list"] = async (q, req) => { const { name, again } = await body(req); return models.list(member(name), Boolean(again)); };
+  // A running program keeps its model, so the terminal is closed and opened again with the new one.
+  api["/api/models/set"] = async (q, req) => {
+    const { name, model, keep } = await body(req);
+    const n = member(name);
+    if (!models.cli(n)?.list) throw new Error(NO_MENU);
+    Models.check(model);
+    mayReopen(n);
+    const before = personas.get(n).model;
+    const change = () => { personas.setModel(n, model); return () => personas.setModel(n, before); };
+    if (!herdr.terminals[n]) { change(); return { restarted: false }; }
+    const session = await reopen(n, keep, change);
+    log(`${n}: the owner changed the model to ${model}${session ? `, going on with ${session}` : ""}`);
+    return { restarted: true, kept: Boolean(session) };
+  };
+  function mayReopen(n) {
+    if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再換");
+    const t = herdr.terminals[n];
+    if (t && (router.busy[n] || !["idle", "done", "error"].includes(t.state))) throw new Error("它正在忙，等它做完再換");
+  }
+  // change(): what is different afterwards. It gives back how to undo that, for when the terminal cannot be closed.
+  async function reopen(n, keep, change) {
+    switching.add(n);
+    try {
+      const session = keep && !unused[n] ? await models.session(n, await herdr.info(n)) : null;
+      if (session) resume[n] = session; else delete resume[n];
+      const undo = change();
+      sync();
+      try { await herdr.close(n); } catch (e) { undo(); throw e; }
+      delete launchError[n];
+      launching.set(n, "queued");
+      startNext();
+      return session;
+    } finally { switching.delete(n); dirty = true; sync(); }
+  }
+
+  // ---- a new conversation: the agent forgets everything, the rooms keep everything ----
+  api["/api/renew"] = async (q, req) => {
+    const n = member((await body(req)).name);
+    mayReopen(n);
+    if (!herdr.terminals[n]) throw new Error("它不在場，先叫起來");
+    const at = iso(Date.now());
+    await reopen(n, false, () => {
+      const before = [blank[n], talks[n]];
+      blank[n] = at;
+      if (models.cli(n)?.named) talks[n] = `agents-chat-${at.replace(/\D/g, "").slice(0, 14)}`;
+      return () => { [blank[n], talks[n]] = before; };
+    });
+    delete rulesSeen[n];
+    log(`${n}: the owner gave it a new conversation`);
+    for (const r of Object.values(router.rooms)) if (!r.archived && r.members.includes(n) && store.messages(r.id).length) notice(r.id, `${MEMBERS[n].label} 換了新對話，上面的內容它不記得了。要它看哪一則，就對那則按「回覆」`);
+    return {};
+  };
+
+  // ---- the owner answers a terminal from the page ----
+  const asking = (n) => {
+    if (typeof n !== "string" || !Object.hasOwn(MEMBERS, n)) throw new Error("沒有這位成員");
+    const a = agentState(n);
+    return a.online && (a.state === "blocked" || (a.attention && a.state !== "working"));
+  };
+  const answering = new Set();
+  api["/api/ask"] = async (q, req) => {
+    const { name } = await body(req);
+    if (!asking(name)) return { asking: false };
+    const screen = await herdr.read(name);
+    const d = readDialog(screen);
+    // Answered in the meantime: only our own look at the screen said it was asking.
+    if (herdr.terminals[name]?.state !== "blocked" && models.cli(name)?.asks && !d && !models.asks(name, screen)) { delete attention[name]; sync(); return { asking: false }; }
+    return { asking: true, kind: herdr.terminals[name]?.kind ?? null, ask: d?.ask ?? null, options: d?.options ?? [], seen: d?.seen ?? null,
+      mark: screenMark(screen), screen: screen.split(/\r?\n/).map((l) => l.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(-8000) };
+  };
+  api["/api/answer"] = async (q, req) => {
+    const { name, n, seen, key, mark } = await body(req);
+    if (!asking(name)) throw new Error("它現在沒有在問問題，沒有按");
+    if (answering.has(name)) throw new Error("上一個回答還在送");
+    answering.add(name);
+    try {
+      let said;
+      if (key != null) {
+        if (!KEYS.includes(key)) throw new Error("不能按這個鍵");
+        if (screenMark(await herdr.read(name)) !== mark) throw new Error("終端的畫面已經換了，沒有按。請看過新的內容再按");
+        await herdr.keys(name, key);
+        said = `按了 ${key}`;
+      } else {
+        const d = readDialog(await herdr.read(name));
+        const label = await choose({ n, seen, read: () => herdr.read(name), press: (k) => herdr.keys(name, k) });
+        const what = d.ask.split("\n").map((l) => l.trim()).filter((l) => !/^(Do you want|Would you like|Environment:)/.test(l)).join(" ").slice(0, 300);
+        said = `選了「${label.slice(0, 120)}」：${what}`;
+      }
+      if (!models.asks(name, await herdr.read(name).catch(() => ""))) delete attention[name];
+      const where = router.busy[name];
+      if (where && key == null) notice(where.room, `主人在 ${name} 的詢問${said}`, where.thread);
+      log(`${name}: the owner answered from the page (${key ?? `option ${n}`})`);
+      setTimeout(() => herdr.refresh?.(), 500); // the next question may follow at once
+      return { said };
+    } finally { answering.delete(name); }
+  };
+
+  // ---- HTTP + WebSocket ----
+  const hosts = () => { const p = server.address()?.port; return [`127.0.0.1:${p}`, `localhost:${p}`]; };
+  const server = http.createServer((req, res) => {
+    const headers = { "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin" };
+    const send = (code, body, type = "text/plain; charset=utf-8") => { res.writeHead(code, { ...headers, "Content-Type": type }); res.end(body); };
+    // A page on another site can point its own hostname at 127.0.0.1; the Host header gives it away.
+    if (!hosts().includes(req.headers.host)) return send(403, "bad host");
+    let path, query;
+    try { const u = new URL(req.url, "http://x"); path = decodeURIComponent(u.pathname); query = u.searchParams; } catch { return send(400, "bad path"); }
+    if (path.startsWith("/view/") && (req.method === "GET" || req.method === "HEAD")) { try { return files.serve(path, query, req, res); } catch { return send(404, "not found"); } }
+    if (Object.hasOwn(api, path)) {
+      // The token is only in our own page; the custom header also stops plain cross-site forms.
+      if (req.headers["x-chat-token"] !== token) return send(403, "no token");
+      if (req.method !== "POST") return send(405, "POST only");
+      const reply = (code, v) => send(code, JSON.stringify(v), TYPES[".json"]);
+      api[path](query, req).then((v) => reply(200, { ok: true, ...v }), (e) => { reply(400, { ok: false, error: e.message }); req.resume(); });
+      return;
+    }
+    if (req.method !== "GET") return send(405, "GET only");
+    if (path === "/api/bootstrap") {
+      if (req.headers["sec-fetch-site"] && !["same-origin", "none"].includes(req.headers["sec-fetch-site"])) return send(403, "cross site");
+      const rooms = Object.keys(router.rooms).map((r) => ({ ...router.roomState(r), messages: store.messages(r).slice(-HISTORY) }));
+      return send(200, JSON.stringify({ token, rooms, agents: names.map(agentState), tasks: Object.values(tasks).slice(-50), bridge: bridgeState() }), TYPES[".json"]);
+    }
+    const file = resolve(DIST, `.${path === "/" ? "/index.html" : path}`);
+    if (!file.startsWith(DIST + sep) || !existsSync(file) || !statSync(file).isFile()) return send(404, "not found");
+    send(200, readFileSync(file), TYPES[extname(file)] ?? "application/octet-stream");
+  });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024, handleProtocols: (p) => (p.has("mqtt") ? "mqtt" : false) });
+  server.on("upgrade", (req, socket, head) => {
+    const okOrigin = hosts().some((h) => req.headers.origin === `http://${h}`);
+    if (!okOrigin || !hosts().includes(req.headers.host) || req.url !== "/mqtt") {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const stream = readAll(createWebSocketStream(ws));
+      stream.on("error", () => {});
+      stream.viaWeb = true;
+      broker.handle(stream, req);
+    });
+  });
+  const tcp = net.createServer((s) => { s.on("error", () => {}); broker.handle(readAll(s)); });
+
+  const listen = (srv, port) => new Promise((ok, bad) => { srv.once("error", bad); srv.listen(port, HOST, () => { srv.off("error", bad); ok(); }); });
+  await listen(server, HTTP_PORT);
+  await listen(tcp, MQTT_PORT);
+
+  herdr.onChange = () => sync();
+  await herdr.start();
+  // Agents that were here before a reboot come back by themselves, with our options and their old conversation.
+  for (const n of names) {
+    const left = herdr.revived?.[n];
+    if (!left || ["working", "blocked"].includes(left.state)) continue;
+    const session = unused[n] ? null : await herdr.info(n).then((i) => models.session(n, i), () => null);
+    if (session) resume[n] = session;
+    launching.set(n, "queued");
+    log(`${n}: back after a reboot${session ? `, going on with ${session}` : ""}`);
+  }
+  for (const n of saved.pending ?? []) if (Object.hasOwn(MEMBERS, n) && !herdr.terminals[n]) launching.set(n, "queued");
+  if (launching.size) startNext();
+  sync();
+  const timer = setInterval(tick, tickMs);
+
+  return {
+    router, store, tasks, token, commands, files, converter,
+    port: server.address().port, mqttPort: tcp.address().port,
+    async close() {
+      closed = true;
+      clearInterval(timer);
+      herdr.stop();
+      dirty = true;
+      sync();
+      for (const c of wss.clients) c.terminate();
+      server.closeAllConnections?.();
+      await Promise.all([new Promise((r) => server.close(r)), new Promise((r) => broker.close(() => tcp.close(r)))]);
+    },
+  };
+}

@@ -1,0 +1,115 @@
+// Which model each agent runs on: what its terminal shows, what its program offers, how to start it with another one.
+// Vendors rename models all the time, so nothing here is a list of models: the programs are asked.
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const run = (cmd, args) => new Promise((ok, bad) => execFile(cmd, args, { windowsHide: true, timeout: 40000, maxBuffer: 32 << 20 }, (e, out) => (e ? bad(new Error(e.killed ? "等太久沒有回應" : e.message.split("\n")[0].slice(0, 200))) : ok(String(out)))));
+const shim = (...a) => run("cmd.exe", ["/d", "/c", ...a]); // programs installed by npm are .cmd files; only fixed words go in here
+const label = (info) => info?.labels?.["resume.session"] ?? null;
+const CLINE_LIST = "https://api.cline.bot/api/v1/ai/cline/recommended-models"; // public, no account needed
+
+// shows: finds the model on the screen (last match counts).   list: [{ group, id, name, note }]
+// argv: the command line.   session: the conversation to go on with, or null.
+export const CLIS = {
+  agy: {
+    shows: /·[ \t]+((?:Gemini|Claude|Orchestrator|GPT)[^·\n]*(?:·[ \t]*\w+)?)[ \t]*$/gm,
+    list: async () => (await run(process.env.LOCALAPPDATA + "/agy/bin/agy.exe", ["models"])).split(/\r?\n/).map((l) => l.split("\t")).filter((p) => p.length > 1 && /^[a-z]/.test(p[0]))
+      .map(([id, name]) => ({ group: /^claude/.test(id) ? "Claude（額度少，省著用）" : "Gemini", id: id.trim(), name: name.trim() })),
+    argv: ({ run: r, args, model, session }) => [...r, ...(model ? ["--model", model] : []), ...(session ? ["--conversation", session] : []), ...args],
+    session: label,
+  },
+  claude: {
+    shows: /((?:Opus|Sonnet|Haiku|Fable|Mythos)[ \t]+\d[\w.]*)/gm,
+    list: async () => [["opus", "Opus", "能力強，額度用得快"], ["sonnet", "Sonnet", "平常夠用"], ["haiku", "Haiku", "最快最省"], ["fable", "Fable", "最強，額度用得最快"]].map(([id, name, note]) => ({ group: "永遠用該系列的最新版", id, name, note })),
+    argv: ({ run: r, args, model, session }) => [...r, ...(model ? ["--model", model] : []), ...(session ? ["--resume", session] : []), ...args],
+    session: label,
+  },
+  codex: {
+    shows: /^[ \t]*(\S[^·\n]*?)[ \t]+·[ \t]+[A-Z]:\\/gm,
+    list: async () => JSON.parse(await shim("codex", "debug", "models")).models.filter((m) => m.visibility === "list").map((m) => ({ group: "OpenAI", id: m.slug, name: m.display_name, note: m.description })),
+    argv: ({ run: r, args, model, session }) => [...r, ...(session ? ["resume", session] : []), ...(model ? ["-m", model] : []), ...args],
+    session: (info) => label(info) ?? "--last", // its folder is used by this agent only, and codex looks in the folder
+  },
+  cline: {
+    asks: /^[ \t]*◆/m, // "Do you trust the files in this folder?", with the cursor on Yes, while it reports "idle"
+    shows: /^[ \t]*(\S[^\n]*?)[ \t]+[█░▓▒]+[ \t]+\(/gm,
+    list: async () => {
+      const r = await fetch(CLINE_LIST, { signal: AbortSignal.timeout(20000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      return [["free", "免費"], ["clinePass", "ClinePass（要訂閱）"], ["recommended", "付費（扣 Cline 點數）"]].flatMap(([k, group]) => (j[k] ?? []).map((m) => ({ group, id: m.id, name: m.name, note: m.description })));
+    },
+    argv: ({ run: r, args, model, session }) => [...r, ...args, ...(model ? ["-m", model] : []), ...(session ? ["--id", session] : [])],
+    // cline keeps its conversations in a small database; ours is the one started in this terminal's folder after it opened
+    session: async (info) => {
+      const { DatabaseSync } = await import("node:sqlite");
+      const db = new DatabaseSync(join(homedir(), ".cline", "data", "db", "sessions.db"), { readOnly: true });
+      try {
+        return db.prepare("select session_id from sessions where interactive = 1 and replace(lower(cwd), '\\', '/') = ? and started_at >= ? order by started_at limit 1")
+          .get(info.cwd.replaceAll("\\", "/").toLowerCase(), new Date(info.created_ms).toISOString())?.session_id ?? null;
+      } finally { db.close(); }
+    },
+  },
+  opencode: {
+    asks: /\bok[ \t]+enter[ \t]*$/m, // the news after an update swallows what is typed
+    shows: /┃[ \t]+(?:Build|Plan)[ \t]+·[ \t]+([^\n]+?)[ \t]*$/gm,
+    list: async () => (await shim("opencode", "models")).split(/\r?\n/).map((l) => l.trim()).filter((l) => /^[\w-]+\/\S+$/.test(l))
+      .map((id) => ({ group: id.startsWith("opencode/") ? "OpenCode（免費的名字有 free）" : `${id.split("/")[0]}（用你自己的帳號，可能收費）`, id, name: id.slice(id.indexOf("/") + 1) }))
+      .sort((a, b) => b.id.startsWith("opencode/") - a.id.startsWith("opencode/")),
+    // It has no start option for the model, only a setting in the folder, and an old conversation keeps its old model.
+    keeps: false,
+    prepare: ({ model, cwd }) => {
+      const p = join(cwd, "opencode.json");
+      const c = existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : { $schema: "https://opencode.ai/config.json" };
+      if (model) c.model = model; else delete c.model;
+      writeFileSync(p, `${JSON.stringify(c, null, 2)}\n`);
+    },
+    argv: ({ run: r, args }) => [...r, ...args],
+    session: () => null,
+  },
+  // An agent in a container: its model is set there, tools/relay.mjs only shows it. No list = no menu.
+  // named: its conversation goes by a name we choose, so a restart goes on with it and a new name is a new conversation.
+  relay: { named: true, shows: /^model: (\S[^\n]*)$/gm, keeps: false, argv: ({ run: r, args, session }) => [...r, ...args, ...(session ? [session] : [])], session: () => null },
+};
+
+export const NO_MENU = "這位沒有模型選單，要在它自己的設定裡改";
+
+export class Models {
+  constructor({ members, clis = CLIS, keepMs = 10 * 60000 }) { Object.assign(this, { members, clis, keepMs, kept: new Map() }); }
+  cli(name) { const c = this.members[name].cli; return c && Object.hasOwn(this.clis, c) ? this.clis[c] : null; }
+
+  static check(id) {
+    if (typeof id !== "string" || !/^[A-Za-z0-9][\w.:/@+[\]-]{0,120}$/.test(id)) throw new Error("模型名稱的格式不對");
+    return id;
+  }
+  now(name, screen) {
+    const cli = this.cli(name);
+    return cli ? [...screen.split(/\r?\n/).filter((l) => l.trim()).slice(-30).join("\n").matchAll(cli.shows)].at(-1)?.[1].trim() ?? null : null;
+  }
+  // Some programs say "idle" while a question is open. Our text and Enter would answer it.
+  asks(name, screen) { return Boolean(this.cli(name)?.asks?.test(screen)); }
+  async list(name, again) {
+    const cli = this.cli(name);
+    if (!cli?.list) throw new Error(NO_MENU);
+    const key = this.members[name].cli;
+    const old = this.kept.get(key);
+    if (old && !again && Date.now() - old.at < this.keepMs) return old;
+    const list = await cli.list();
+    if (!list.length) throw new Error("它沒有列出任何模型");
+    const v = { at: Date.now(), list };
+    this.kept.set(key, v);
+    return v;
+  }
+  argv(name, { model, session = null, cwd }) {
+    const m = this.members[name];
+    const cli = this.cli(name);
+    if (!cli) return [...m.run, ...(m.args ?? [])];
+    cli.prepare?.({ model, cwd });
+    return cli.argv({ run: m.run, args: m.args ?? [], model, session });
+  }
+  async session(name, info) {
+    try { const s = await this.cli(name)?.session(info); return s && /^[\w.-]{1,80}$/.test(s) ? s : null; } catch { return null; }
+  }
+}

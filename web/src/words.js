@@ -1,0 +1,23 @@
+export function stateWord(a) {
+  if (a.launching === "starting") return "正在開…";
+  if (a.launching === "queued") return "排隊等著開";
+  if (!a.online) return a.launchError ? "沒開成功" : "不在場";
+  if (a.attention || a.state === "blocked") return "等你回答";
+  return { working: "忙碌中", idle: "有空", done: "有空", error: "出錯了", unknown: "還沒回報狀態" }[a.state] ?? a.state;
+}
+export function tone(a) {
+  if (a.launching) return "wait";
+  if (!a.online) return a.launchError ? "bad" : "off";
+  if (a.attention || a.state === "blocked" || a.state === "error") return "bad";
+  return a.state === "working" ? "busy" : a.state === "unknown" ? "wait" : "ok";
+}
+export const clock = (ts) => new Date(ts).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
+
+// What the usual answers in a terminal mean. Only wording that is certain; anything else is shown as it is.
+export function gloss(label) {
+  if (/^Yes\b.*auto mode/i.test(label)) return "可以，並切換成自動模式（以後大多不再問）";
+  if (/^Yes\b.*(don.t ask again|always allow|allow all|during this session|for this session)/i.test(label)) return "可以，以後同類的不再問";
+  if (/^(Yes|Yes, proceed|Allow once|Yes, allow once)(\s*\(\w+\))?$/i.test(label)) return "可以，只有這次";
+  if (/^No\b/i.test(label)) return "不可以";
+  return null;
+}

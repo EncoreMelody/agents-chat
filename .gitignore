@@ -1,0 +1,14 @@
+# conversations, settings and files of this PC: never upload
+/data/
+/workspace/
+/workspace-codex/
+/_backup/
+/config.local.mjs
+*.key
+.env*
+
+# made by npm ci, npm run build and the tests
+node_modules/
+/web/dist/
+/test/shots/
+*.log

@@ -1,0 +1,24 @@
+// "@name" in the owner's text decides who is woken. Same rule for the picker and for typed text.
+export function findMentions(text, agents) {
+  const names = ["all", ...agents.map((a) => a.name)];
+  const byLabel = Object.fromEntries(agents.map((a) => [a.label.toLowerCase(), a.name]));
+  const out = [];
+  // A Chinese name has no end of its own ("@小妹你好"), so those are looked for by name.
+  const chinese = agents.map((a) => a.label).filter((l) => l !== "" && /^[^\x00-\x7f]+$/.test(l)).sort((a, b) => b.length - a.length);
+  // Not after a letter, digit or dot: an e-mail address is not a mention.
+  for (const m of text.matchAll(new RegExp(`(^|[^A-Za-z0-9._-])@(${[...chinese, "[A-Za-z][A-Za-z0-9_-]*"].join("|")})`, "g"))) {
+    const word = m[2].toLowerCase();
+    const name = names.includes(word) ? word : byLabel[word];
+    if (name && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
+// What the page writes after "@": the name the owner uses.
+export const nameOf = (a) => (/[^\x00-\x7f]/.test(a.label) ? a.label : a.name);
+
+// The "@xx" being typed at the caret, or null.
+export function openMention(text, caret) {
+  const m = /(^|[^A-Za-z0-9._-])@([A-Za-z0-9_\u4e00-\u9fff-]*)$/.exec(text.slice(0, caret));
+  return m ? { start: caret - m[2].length - 1, word: m[2].toLowerCase() } : null;
+}
