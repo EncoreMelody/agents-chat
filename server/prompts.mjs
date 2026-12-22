@@ -2,7 +2,8 @@
 // config.mjs; what the owner changes on the page is kept apart in data/prompts.json, so an update of
 // the originals never overwrites it.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { swap } from "./swap.mjs";
 import { join } from "node:path";
 
 const CARDS = /<!-- COMPONENTS -->[\s\S]*<!-- \/COMPONENTS -->/;
@@ -83,7 +84,7 @@ export class Prompts {
       if (s !== p.original) next[id] = { text: s, base: hash(p.original) };
     }
     writeFileSync(`${this.path}.tmp`, JSON.stringify(next, null, 1));
-    renameSync(`${this.path}.tmp`, this.path);
+    swap(`${this.path}.tmp`, this.path);
     this.mine = next;
   }
   check(p, s) {

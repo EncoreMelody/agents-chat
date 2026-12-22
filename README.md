@@ -73,7 +73,7 @@ Agents only read and write files, so any CLI that can do that, and that reports 
 
 ## Tests
 
-`npm test` uses fake agents and costs nothing. `node test/ui.mjs` walks through the page in a headless browser (needs a Playwright Chromium and `npm run build` first).
+`npm test` uses fake agents and costs nothing. `npm run test:compat` does the same on every supported Node version, from 22.19 up; run it before you push. Versions follow semver; the letter at the end only says which of the author's two PCs the release was made on (`-F`, `-S`). `node test/ui.mjs` walks through the page in a headless browser (needs a Playwright Chromium and `npm run build` first).
 
 ## License
 

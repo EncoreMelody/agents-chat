@@ -85,6 +85,13 @@ test("終端說自己有空、其實在問問題：不打字，改到網頁問�
   assert.equal(real.asks("cline", readFileSync(new URL("./screens/cline-trust.txt", import.meta.url), "utf8")), true);
   assert.equal(real.asks("cline", "◇  Do you trust the files in this folder?\n│  No, exit"), false);
   assert.equal(real.asks("agy", "◆"), false);
+  // opencode 2.x, packages/tui/src/component/dialog-update.tsx: Enter means "Update" as soon as it opens
+  const box = (...lines) => lines.map((l) => `          ${l.padEnd(60)}`).join("\n");
+  assert.equal(real.asks("opencode", readFileSync(new URL("./screens/opencode-update.txt", import.meta.url), "utf8")), true);
+  assert.equal(real.asks("opencode", box("Update", "Update successful! Restart closes OpenCode", "                                       Skip    Restart")), true);
+  assert.equal(real.asks("opencode", box("Updating OpenCode", "⠋ Installing OpenCode 2.6.7…")), true);
+  assert.equal(real.asks("opencode", box("What is new", "                                            ok  enter")), true);
+  assert.equal(real.asks("opencode", "I would skip updates today.\n┃  Build · Some Model  OpenCode"), false);
 
   const { x, p, api } = await setup(t, { cline: ({ write }) => write("", "收到") });
   x.herdr.ask("cline", ["◆  Do you trust the files in this folder?", "│  ● Yes, I trust this folder", "│  ○ No, exit"], []);

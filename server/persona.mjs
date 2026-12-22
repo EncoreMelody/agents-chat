@@ -1,6 +1,7 @@
 // Character cards: how each agent should sound in the chat. The owner edits them on the page;
 // they travel in every wake-up file, so a change counts from the next message on.
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { swap } from "./swap.mjs";
 
 export const LIMIT = { title: 12, card: 5000, common: 1500 };
 
@@ -38,7 +39,7 @@ export class Personas {
   setModel(name, model) { this.write({ common: this.common, members: { ...this.members, [name]: { ...this.members[name], model } } }); }
   write(next) {
     writeFileSync(`${this.path}.tmp`, JSON.stringify(next, null, 1));
-    renameSync(`${this.path}.tmp`, this.path);
+    swap(`${this.path}.tmp`, this.path);
     Object.assign(this, next);
   }
 

@@ -8,8 +8,11 @@ await vite.close();
 const lines = Object.entries(spec.components).map(([, c]) => `- \`${c.signature}\`${c.description ? ` ${c.description}` : ""}`);
 if (process.argv.includes("--show")) console.log(JSON.stringify(spec).slice(0, 1500));
 const p = "AGENT_RULES.md";
-const s = readFileSync(p, "utf8");
+const old = readFileSync(p, "utf8");
+const crlf = old.includes("\r\n"); // git on Windows may check it out that way: keep it, or the file always looks changed
+const s = old.replaceAll("\r\n", "\n");
 const block = `<!-- COMPONENTS -->\n${lines.join("\n")}\n<!-- /COMPONENTS -->`;
-writeFileSync(p, s.includes("<!-- /COMPONENTS -->") ? s.replace(/<!-- COMPONENTS -->[\s\S]*<!-- \/COMPONENTS -->/, () => block) : s.replace("<!-- COMPONENTS -->", () => block));
+const now = s.includes("<!-- /COMPONENTS -->") ? s.replace(/<!-- COMPONENTS -->[\s\S]*<!-- \/COMPONENTS -->/, () => block) : s.replace("<!-- COMPONENTS -->", () => block);
+if (now !== s) writeFileSync(p, crlf ? now.replaceAll("\n", "\r\n") : now);
 console.log(lines.join("\n"));
 process.exit();

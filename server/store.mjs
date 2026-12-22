@@ -1,6 +1,7 @@
 // Messages: one JSONL file per room, only ever appended. Everything else: state.json, swapped in whole.
-import { mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { swap } from "./swap.mjs";
 
 export class Store {
   constructor(dir) {
@@ -19,7 +20,7 @@ export class Store {
   saveState(state) {
     const p = join(this.dir, "state.json");
     writeFileSync(`${p}.tmp`, JSON.stringify(state, null, 1));
-    renameSync(`${p}.tmp`, p);
+    swap(`${p}.tmp`, p);
   }
   messages(room) {
     if (!this.cache.has(room)) {

@@ -135,6 +135,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   // Agents on their way in. Saved, so a restart of the bridge in the middle does not leave one behind closed.
   const pending = () => [...new Set([...switching, ...launching.keys()])];
   let savedPending = "";
+  let saveFailed = false;
   function sync() {
     if (savedPending !== (savedPending = pending().join())) dirty = true;
     for (const n of names) {
@@ -144,7 +145,17 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     for (const r of Object.keys(router.rooms)) publishState(`chat/rooms/${r}/state`, router.roomState(r));
     publishState("chat/tasks", Object.values(tasks).slice(-50));
     publishState("chat/bridge/status", bridgeState());
-    if (dirty) { store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, pending: pending() }); dirty = false; }
+    if (!dirty) return;
+    // A failed save must not stop the bridge: it stays "dirty", so the next tick tries again.
+    try {
+      store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, pending: pending() });
+      dirty = false;
+      if (saveFailed) log("state.json: saved again");
+      saveFailed = false;
+    } catch (e) {
+      if (!saveFailed) log(`state.json: not saved, will try again: ${e.message}`);
+      saveFailed = true;
+    }
   }
 
   // ---- messages ----
@@ -775,7 +786,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       clearInterval(timer);
       herdr.stop();
       dirty = true;
-      sync();
+      for (let i = 0; dirty && i < 4; i++) sync(); // the last chance to save
       for (const c of wss.clients) c.terminate();
       server.closeAllConnections?.();
       await Promise.all([new Promise((r) => server.close(r)), new Promise((r) => broker.close(() => tcp.close(r)))]);

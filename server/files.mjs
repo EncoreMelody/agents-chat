@@ -1,6 +1,7 @@
 // Files the page may show: uploads from the owner, and results the agents point at.
 // Everything stays on this PC. Reading is limited to config PREVIEW_ROOTS, by real location (junctions resolved).
-import { createReadStream, createWriteStream, existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { swap } from "./swap.mjs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
@@ -133,7 +134,7 @@ export class Files {
         req.pipe(out);
       });
       if (!size) throw new Error("檔案是空的");
-      renameSync(part, path);
+      swap(part, path);
     } catch (err) { rmSync(part, { force: true }); throw err; }
     return this.describe(path);
   }

@@ -53,7 +53,9 @@ export const CLIS = {
     },
   },
   opencode: {
-    asks: /\bok[ \t]+enter[ \t]*$/m, // the news after an update swallows what is typed
+    // It reports "idle" behind these windows. The news after an update ("ok  enter") swallows what is typed. "Update available"
+    // opens with Update already chosen, so our Enter would install it; while it installs, nothing typed arrives.
+    asks: /\bok[ \t]+enter[ \t]*$|\bSkip[ \t]+(?:Update|Restart)\b[^\w\n]*$|\b(?:Updating OpenCode|Installing OpenCode [\d.]+)/m,
     shows: /┃[ \t]+(?:Build|Plan)[ \t]+·[ \t]+([^\n]+?)[ \t]*$/gm,
     list: async () => (await shim("opencode", "models")).split(/\r?\n/).map((l) => l.trim()).filter((l) => /^[\w-]+\/\S+$/.test(l))
       .map((id) => ({ group: id.startsWith("opencode/") ? "OpenCode（免費的名字有 free）" : `${id.split("/")[0]}（用你自己的帳號，可能收費）`, id, name: id.slice(id.indexOf("/") + 1) }))

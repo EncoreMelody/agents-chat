@@ -1,5 +1,6 @@
 // Agents speak by writing a file: outbox/<name>/<anything>.md. The folder decides who is speaking.
-import { readdirSync, lstatSync, readFileSync, renameSync, mkdirSync, unlinkSync } from "node:fs";
+import { readdirSync, lstatSync, readFileSync, mkdirSync, unlinkSync } from "node:fs";
+import { swap } from "./swap.mjs";
 import { join } from "node:path";
 
 const MAX_BYTES = 64 * 1024;
@@ -70,7 +71,7 @@ export class Outbox {
 
   done(item, folder = "sent") {
     const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 17);
-    renameSync(item.path, join(this.root, item.name, folder, `${stamp}-${item.file}`));
+    swap(item.path, join(this.root, item.name, folder, `${stamp}-${item.file}`));
     this.seen.delete(item.path);
   }
 }
