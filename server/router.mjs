@@ -15,6 +15,11 @@ export class Router {
     this.wakes = state.wakes ?? {};     // room -> [timestamps in the last hour]
     this.busy = {};                     // agent -> { room, thread, wakeId, at, posted }
     this.capNotified = {};
+    // An agent taken out of the settings also leaves the saved rooms, or nobody could be added there any more.
+    const known = (n) => Object.hasOwn(members, n);
+    for (const r of Object.values(this.rooms)) r.members = r.members.filter(known);
+    for (const t of Object.values(this.threads)) t.held = t.held.filter((h) => known(h.agent));
+    this.queue = this.queue.filter((q) => known(q.agent));
   }
 
   snapshot() {

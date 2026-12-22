@@ -152,3 +152,25 @@ test("房間改名、移出成員：全頁同步、記在房間，@ 一下就回
   await p.cmd({ do: "say", room, to: ["codex"], text: "回來" });
   assert.deepEqual(x.app.router.rooms[room].members, ["agy", "codex"]);
 });
+
+test("從設定拿掉一位代理：舊房間照常能用，它的舊訊息還在，等它的點名作廢", async (t) => {
+  const one = await boot({ agy: quiet, codex: async (a) => a.write("", "我是 codex") });
+  let p = await page(one.base);
+  const { room } = await p.cmd({ do: "room.create", title: "舊房間", members: ["agy", "codex"] });
+  const only = (await p.cmd({ do: "room.create", title: "只有它", members: ["codex"] })).room;
+  await p.cmd({ do: "say", room, to: ["codex"], text: "在嗎" });
+  await until(() => msgs(one, room).some((x) => x.from === "codex"));
+  await p.cmd({ do: "pause", room, on: true }); await p.cmd({ do: "say", room, to: ["codex"], text: "還沒送出的" });
+  p.c.end(true); await one.app.close();
+
+  const { codex: _, ...members } = one.config.MEMBERS;
+  const two = await boot({ agy: quiet, claude: quiet }, { dir: one.dir, members }); t.after(() => two.app.close());
+  p = await page(two.base); t.after(() => p.c.end(true));
+  assert.deepEqual(two.app.router.rooms[room].members, ["agy"]);
+  assert.ok(!two.app.router.queue.some((q) => q.agent === "codex"));
+  assert.ok(msgs(two, room).some((x) => x.from === "codex"));
+  assert.equal((await p.cmd({ do: "say", room, to: ["claude"], text: "你也來" })).ok, true);
+  assert.deepEqual(two.app.router.rooms[room].members, ["agy", "claude"]);
+  assert.equal((await p.cmd({ do: "say", room: only, to: ["agy"], text: "換你" })).ok, true);
+  assert.equal((await p.cmd({ do: "say", room, to: ["codex"], text: "?" })).ok, false);
+});

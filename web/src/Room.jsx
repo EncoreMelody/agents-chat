@@ -39,7 +39,7 @@ const Message = React.memo(function Message({ m, agents, onReply, onSay }) {
   const who = agents.find((a) => a.name === m.from);
   return (
     <li className={`msg ${m.from === "owner" ? "mine" : ""} ${m.type}`} style={{ "--who": who?.color ?? "var(--ink)" }}>
-      <header><b>{who?.label ?? "主人"}</b>{who?.title && <span className="role">{who.title}</span>}
+      <header><b>{m.from === "owner" ? "主人" : who?.label ?? m.from}</b>{who?.title && <span className="role">{who.title}</span>}
         {m.mentions?.length > 0 && <span className="to">→ {m.mentions.map((x) => (x === "owner" ? "主人" : x)).join("、")}</span>}
         {m.type === "request" && <span className="tag">派工</span>}{m.type === "result" && <span className="tag">交卷</span>}
         <time>{clock(m.ts)}</time><button type="button" className="quiet reply" onClick={() => onReply(m)}>回覆</button></header>

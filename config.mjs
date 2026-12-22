@@ -4,7 +4,7 @@
 //  範本是 config.local.example.mjs。
 // ============================================================
 import { existsSync } from "node:fs";
-const local = existsSync(new URL("./config.local.mjs", import.meta.url)) ? await import("./config.local.mjs") : {};
+const local = process.env.AGENTS_CHAT_LOCAL !== "off" && existsSync(new URL("./config.local.mjs", import.meta.url)) ? await import("./config.local.mjs") : {};
 const slashes = (p) => (p ?? "").replaceAll("\\", "/");
 const ROOT = slashes(import.meta.dirname);
 const LOCAL = slashes(process.env.LOCALAPPDATA);

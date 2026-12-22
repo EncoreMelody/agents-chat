@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import "./plain.mjs";
 import * as config from "../config.mjs";
 import { Files } from "../server/files.mjs";
 import { Prompts } from "../server/prompts.mjs";
