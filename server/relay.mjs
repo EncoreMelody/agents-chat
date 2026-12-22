@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { isPicture, look } from "./eyes.mjs";
 import { parsePost } from "./outbox.mjs";
 
 // ===== settings you can change =====
@@ -63,10 +64,11 @@ export function docker(args, { input, timeoutMs = 60000, signal } = {}) {
 }
 
 export class Relay {
-  /** files: server/files.mjs, decides which files of this PC may be copied.  prompts: () => Prompts, read again each time. */
-  constructor({ me, session = SESSION, kind = KINDS[me], workspace, files, prompts, run = docker, times = TIMES, say = () => {} }) {
+  /** files: server/files.mjs, decides which files of this PC may be copied.  prompts: () => Prompts, read again each time.
+   *  eyes: EYES in config.mjs when this member needs its pictures described, otherwise null. */
+  constructor({ me, session = SESSION, kind = KINDS[me], workspace, files, prompts, eyes = null, see = look, run = docker, times = TIMES, say = () => {} }) {
     if (!/^[\w-]{1,60}$/.test(session)) throw new Error("對話名稱的格式不對");
-    Object.assign(this, { me, session, kind, files, prompts, run, times, say, workspace: slash(resolve(workspace)), told: null, model: null });
+    Object.assign(this, { me, session, kind, files, prompts, eyes, see, run, times, say, workspace: slash(resolve(workspace)), told: null, model: null, pictures: [] });
   }
 
   exec(argv, options) { return this.run(["exec", ...(options?.input !== undefined ? ["-i"] : []), "-u", this.kind.user, this.kind.container, ...argv], options); }
@@ -84,8 +86,8 @@ export class Relay {
     }
   }
 
-  async question(text) {
-    const out = String(await this.exec(this.kind.ask(this.times.answerSec, this.session), { input: text, timeoutMs: (this.times.answerSec + 30) * 1000 }).catch((e) => {
+  async question(text, sec = this.times.answerSec) {
+    const out = String(await this.exec(this.kind.ask(sec, this.session), { input: text, timeoutMs: (sec + 30) * 1000 }).catch((e) => {
       if (e.code === 124) throw new Error(`想了超過 ${Math.round(this.times.answerSec / 60)} 分鐘，已停止`);
       if (e.out?.trim()) this.kind.read(e.out); // its own words say more than the exit code
       throw e;
@@ -96,6 +98,18 @@ export class Relay {
     if (a.model) this.model = plain(a.model);
     else if (this.kind.model) this.model = plain(await this.exec(this.kind.model, { timeoutMs: 30000 }).catch(() => "")).trim().split("\n").at(-1) || this.model;
     return answer;
+  }
+
+  /** What the helper sees in the pictures; never fails, because the agent should still answer the words. */
+  async describe(pictures, question) {
+    this.say(`請小幫手看 ${pictures.length} 張圖…`);
+    try {
+      return plain(await this.see({ settings: this.eyes, dir: `${this.workspace}/eyes/${this.me}`, pictures,
+        ask: (files) => this.prompts().fill("look", { files, question: question.slice(-2000) }) }));
+    } catch (e) {
+      this.say(`圖沒有看成：${e.message}`);
+      return `(The helper could not look at the pictures: ${plain(e.message).slice(0, 300)}. Tell the owner that you could not see them.)`;
+    }
   }
 
   /** The line the bridge types. Only this member's own inbox and outbox count. */
@@ -129,6 +143,8 @@ export class Relay {
 
   async talk(text, wakeId) {
     await this.ready();
+    const end = Date.now() + this.times.answerSec * 1000; // looking and answering share the time
+    const left = () => Math.max(30, Math.round((end - Date.now()) / 1000));
     const { dir } = this.kind;
     const box = { in: `${dir}/in`, out: `${dir}/out` };
     await this.exec(["sh", "-c", 'rm -rf "$1" "$2" && mkdir -p "$1" "$2"', "sh", box.in, box.out]);
@@ -138,6 +154,7 @@ export class Relay {
     const there = (s) => pairs.reduce((t, [pc, c]) => t.replaceAll(pc, c), s);
     const here = (s) => pairs.reduce((t, [pc, c]) => t.replaceAll(`file://${c}`, c).replaceAll(c, pc), s);
     const used = new Set(["TASK.md"]);
+    const fresh = []; // pictures that came with these messages
     const put = (path, input) => this.exec(["sh", "-c", 'cat > "$1"', "sh", path], { input });
     const attachments = async (s) => {
       for (const [, list] of s.matchAll(/^Files with this message[^\n]*:\n((?:- .+(?:\n|$))+)/gm)) {
@@ -151,6 +168,7 @@ export class Relay {
             used.add(name);
             await put(`${box.in}/${name}`, readFileSync(file));
             pairs.push([path, `${box.in}/${name}`]);
+            if (this.eyes && isPicture(file)) fresh.push(file);
           } catch (e) { this.say(`附件沒有送進去：${path}（${e.message}）`); }
         }
       }
@@ -172,8 +190,19 @@ export class Relay {
     const prompts = this.prompts();
     const mark = prompts.rulesMark();
     const rules = this.told === mark ? "(The chat rules are the ones you got earlier in this conversation.)" : `<chat-rules>\n${prompts.rules()}\n</chat-rules>`;
-    const answer = await this.question(prompts.fill("relay", { me: this.me, in: box.in, out: box.out, rules, inbox: there(text) }));
+    let seen = "";
+    if (fresh.length) {
+      this.pictures = fresh.slice(-this.eyes.maxPictures); // the newest; kept for questions that come later
+      const more = fresh.length - this.pictures.length;
+      seen = `\n\n${prompts.fill("pictures", { seen: await this.describe(this.pictures, order || text) + (more ? `\n(${more} older pictures were not looked at.)` : "") })}`;
+    }
+    let answer = await this.question(prompts.fill("relay", { me: this.me, in: box.in, out: box.out, rules, inbox: there(text) + seen }), left());
     this.told = mark;
+    const again = this.eyes && /^LOOK:[ \t]*(\S[^\n]*)$/.exec(answer)?.[1];
+    if (again) {
+      const found = this.pictures.length ? await this.describe(this.pictures, again) : "(There is no picture to look at any more. Ask the owner to send it again.)";
+      answer = await this.question(`The second look at the pictures, for "${again}":\n\n${found}\n\nNow write your chat message. There is no third look.`, left());
+    }
 
     const files = await this.collect(box.out, dest, here, Boolean(task));
     const said = parsePost(answer.replace(/^TO:[ \t]*(.*)(?:\n|$)/i, (_, names) => `---\nto: ${names}\n---\n`));

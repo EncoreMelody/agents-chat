@@ -70,6 +70,17 @@ export const FILES = {
 // 只有這些資料夾裡的檔案能預覽。金鑰檔（.key、.env、credentials…）在哪裡都不顯示。
 export const PREVIEW_ROOTS = local.PREVIEW_ROOTS ?? [`${HOME}/Documents`, `${HOME}/Desktop`, `${HOME}/Downloads`];
 
+// ---- 看圖小幫手 ----
+// Hermes 的訂閱外掛只會傳文字，圖片會被丟掉。所以先用 agy 看圖，把看到的寫成文字再交給它。
+// 每則帶圖的訊息會多花一次 agy 的額度，大約多等 20 秒。以後外掛能傳圖了，把 members 改成 [] 就關掉。
+export const EYES = {
+  members: ["hermes"],              // 誰需要幫忙看圖
+  run: [`${LOCAL}/agy/bin/agy.exe`], // 看圖用的程式
+  model: "gemini-4-neon-medium",    // 看圖用的模型
+  timeoutSec: 120,                  // 最久看多久
+  maxPictures: 4,                   // 一次最多看幾張
+};
+
 // ---- 位置與埠（只綁本機）----
 export const HOST = "127.0.0.1";
 export const HTTP_PORT = Number(process.env.AGENTS_CHAT_PORT ?? 18990); // 網頁＋MQTT over WebSocket
@@ -132,9 +143,9 @@ const BASE = {
     args: ["-i", "-P", "cline"],
   },
   // 這兩位住在 WSL 的 Docker 容器裡，第一次點名才會打開 WSL。模型在它們自己的設定裡改。
-  // free: true 是因為：小妹經過第三方外掛，蝦子主要模型失敗時會改用 NVIDIA 免費模型，所以都不進機密房間
-  hermes: { label: "小妹", color: "#b8407a", icon: "hermes", free: true, cli: "relay", run: ["node", `${ROOT}/tools/relay.mjs`, "hermes"] },
-  openclaw: { label: "蝦子", color: "#c0392b", icon: "shrimp", free: true, cli: "relay", run: ["node", `${ROOT}/tools/relay.mjs`, "openclaw"] },
+  // free: true 是因為：Hermes 經過第三方外掛，OpenClaw 主要模型失敗時會改用 NVIDIA 免費模型，所以都不進機密房間
+  hermes: { label: "Hermes", color: "#b8407a", icon: "hermes", free: true, cli: "relay", run: ["node", `${ROOT}/tools/relay.mjs`, "hermes"] },
+  openclaw: { label: "OpenClaw", color: "#c0392b", icon: "shrimp", free: true, cli: "relay", run: ["node", `${ROOT}/tools/relay.mjs`, "openclaw"] },
 };
 // config.local.mjs 可以只改某一位的幾個欄位、加新的代理，或寫 null 拿掉用不到的
 export const MEMBERS = Object.fromEntries(Object.entries({ ...BASE, ...local.MEMBERS }).filter(([, m]) => m).map(([n, m]) => [n, { ...BASE[n], ...m }]));

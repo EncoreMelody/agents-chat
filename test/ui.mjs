@@ -175,12 +175,12 @@ try {
   await box("通訊方式").pressSequentially("請比較三種通訊方式 @");
   const options = await room("通訊方式").getByRole("option").allInnerTexts();
   assert.match(options[0], /agy/); assert.match(options.at(-1), /all/);
-  assert.deepEqual(options.slice(-4, -1).map((o) => o.split("\n")[0]), ["@opencode", "@小妹", "@蝦子"]); // not present: last
-  // a Chinese name: found by its first character, picked with Enter, and the page says who will be woken
-  await box("通訊方式").pressSequentially("小");
+  assert.deepEqual(options.slice(-4, -1).map((o) => o.split("\n")[0]), ["@opencode", "@hermes", "@openclaw"]); // not present: last
+  // found by its first letters, picked with Enter, and the page says who will be woken
+  await box("通訊方式").pressSequentially("her");
   await box("通訊方式").press("Enter");
-  assert.equal(await box("通訊方式").inputValue(), "請比較三種通訊方式 @小妹 ");
-  await room("通訊方式").getByText("會叫醒 小妹").waitFor();
+  assert.equal(await box("通訊方式").inputValue(), "請比較三種通訊方式 @hermes ");
+  await room("通訊方式").getByText("會叫醒 Hermes").waitFor();
   await box("通訊方式").fill("");
   await box("通訊方式").pressSequentially("請比較三種通訊方式 @");
   await page.screenshot({ path: join(shots, "1-picker.png") });

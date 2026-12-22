@@ -185,7 +185,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
 
   const header = (room, target) => ["---", `room: ${room}`, "to: []", `reply_to: ${target}`, "---"].join("\n");
   // An agent that knows the rules does not open them again by itself, so it is told when they changed.
-  const called = (n) => (/[^\x00-\x7f]/.test(MEMBERS[n].label) ? `${n} (${MEMBERS[n].label})` : n); // the owner says "@小妹", the header needs "hermes"
+  const called = (n) => (/[^\x00-\x7f]/.test(MEMBERS[n].label) ? `${n} (${MEMBERS[n].label})` : n); // the owner says "@小幫手", the header needs "hermes"
   const byLabel = Object.fromEntries(names.map((n) => [MEMBERS[n].label.toLowerCase(), n]));
   const wakeText = ({ name, news, ...v }) => prompts.fill("wake", { ...v, me: name, how: personas.how(name), rules: `${RULES}${news ? " (new or changed since you last read it: read it before you answer)" : ""}` });
 
@@ -578,7 +578,8 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (part === "wake") return wakeText({ name, news: false, room: "lobby (大廳)", members: names.map(called).join(", "), handoffs: LIMITS.maxHandoffs, reply, header: header("lobby", "m-example"), messages: `<message id="m-example" from="owner" to="${name}" time="${iso(Date.now())}" ADDRESSED TO YOU>\n（你在房間裡打的話）\n</message>` });
     if (part === "rules") return prompts.rules();
     return prompts.fill(part, { inbox, reply, rules: RULES, folder, id: "t-example", title: "（標題）", body: "（你寫的內容）", files: "",
-      me: "hermes", in: "/opt/data/agents-chat/in", out: "/opt/data/agents-chat/out", ...(part === "relay" && { rules: "（群聊規則全文）", inbox: "（每次叫醒的說明）" }) });
+      me: "hermes", in: "/opt/data/agents-chat/in", out: "/opt/data/agents-chat/out", ...(part === "relay" && { rules: "（群聊規則全文）", inbox: "（每次叫醒的說明）" }),
+      ...(part === "look" && { files: "- 1.png", question: "（你在群裡問的話）" }), ...(part === "pictures" && { seen: "（小幫手看到的內容）" }) });
   };
   const allPrompts = () => ({ parts: prompts.list(sample) });
   api["/api/prompts"] = async () => allPrompts();

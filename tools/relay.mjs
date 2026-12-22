@@ -3,7 +3,7 @@
 // WSL is not started before the first question. Anything else typed here is asked as a normal question.
 import { createInterface } from "node:readline";
 import { join } from "node:path";
-import { DATA_DIR, FILES, LENGTHS, MEMBERS, PREVIEW_ROOTS, WORKSPACE } from "../config.mjs";
+import { DATA_DIR, EYES, FILES, LENGTHS, MEMBERS, PREVIEW_ROOTS, WORKSPACE } from "../config.mjs";
 import { Files } from "../server/files.mjs";
 import { Prompts } from "../server/prompts.mjs";
 import { KINDS, Relay, plain } from "../server/relay.mjs";
@@ -17,7 +17,7 @@ const time = () => new Date().toTimeString().slice(0, 5);
 const say = (s) => console.log(`${time()} ${plain(s)}`);
 
 const relay = new Relay({
-  me, say, session: process.argv[3], workspace: WORKSPACE,
+  me, say, session: process.argv[3], workspace: WORKSPACE, eyes: EYES.members.includes(me) ? EYES : null,
   files: new Files({ dir: join(WORKSPACE, "files"), roots: [WORKSPACE, ...PREVIEW_ROOTS], limits: FILES }),
   prompts: () => new Prompts({ path: join(DATA_DIR, "prompts.json"), root: join(import.meta.dirname, ".."), lengths: LENGTHS }),
 });

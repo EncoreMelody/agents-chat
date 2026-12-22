@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { findMentions, openMention } from "../web/src/mentions.js";
 import { parsePost } from "../server/outbox.mjs";
-const A = [{ name: "agy", label: "agy" }, { name: "claude", label: "Claude" }, { name: "codex", label: "Codex" }, { name: "hermes", label: "小妹" }];
+const A = [{ name: "agy", label: "agy" }, { name: "claude", label: "Claude" }, { name: "codex", label: "Codex" }, { name: "hermes", label: "小幫手" }];
 
 test("有 @ 才算點名；email、沒有 @ 的名字、不認得的名字都不算", () => {
   assert.deepEqual(findMentions("agy 你好", A), []);
@@ -12,9 +12,9 @@ test("有 @ 才算點名；email、沒有 @ 的名字、不認得的名字都不
   assert.deepEqual(findMentions("@agy @agy @all", A), ["agy", "all"]);
 });
 test("中文名字也能點名，後面直接接字也可以", () => {
-  assert.deepEqual(findMentions("@小妹你好，@agy 也來", A), ["hermes", "agy"]);
-  assert.deepEqual(findMentions("@hermes 你好 @小妹", A), ["hermes"]);
-  assert.deepEqual(findMentions("小妹你好 @小明", A), []);
+  assert.deepEqual(findMentions("@小幫手你好，@agy 也來", A), ["hermes", "agy"]);
+  assert.deepEqual(findMentions("@hermes 你好 @小幫手", A), ["hermes"]);
+  assert.deepEqual(findMentions("小幫手你好 @小明", A), []);
   assert.deepEqual(openMention("嗨 @小", 4), { start: 2, word: "小" });
 });
 test("打到一半的 @ 才跳選單", () => {

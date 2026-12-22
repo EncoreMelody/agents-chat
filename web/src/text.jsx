@@ -35,7 +35,7 @@ export function Inline({ text, agents = [] }) {
     else {
       const word = s.slice(1).toLowerCase();
       const a = agents.find((x) => x.name === word || x.label.toLowerCase() === word) ?? (/^[\u4e00-\u9fff]/.test(word) ? agents.find((x) => word.startsWith(x.label)) : null);
-      const mine = a && word !== a.name ? s.slice(0, a.label.length + 1) : s; // "@小妹你好": only the name
+      const mine = a && word !== a.name ? s.slice(0, a.label.length + 1) : s; // "@小幫手你好": only the name
       out.push(a ? <b key={k} className="at" style={{ "--who": a.color }}>{mine}</b> : s, s.slice(a ? mine.length : s.length));
     }
     at = m.index + s.length;

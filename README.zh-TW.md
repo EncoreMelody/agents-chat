@@ -63,7 +63,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\你的位置\agents-
 在 [config.mjs](config.mjs) 的「成員」複製註解裡的範本，填代號、名字、啟動指令，再 `chatroom restart`。
 圖示放在 `web/src/icons/`（來源：LobeHub 和 Lucide，授權檔在同一個資料夾），加了新檔要 `npm run build`。
 
-小妹（hermes）和蝦子（openclaw）住在 WSL 的 Docker 容器裡，看不到 Windows 的資料夾。用不到就在 `config.local.mjs` 寫 `hermes: null, openclaw: null`。`tools/relay.mjs` 在 Herdr 終端裡代為收發：讀 inbox → 用 `docker exec` 的標準輸入把問題和附件送進容器 → 把回答和檔案寫回來。容器名稱、逾時在 [server/relay.mjs](server/relay.mjs) 開頭。再加別的容器代理，就在那裡的 `KINDS` 多寫一段。
+Hermes 和 OpenClaw 住在 WSL 的 Docker 容器裡，看不到 Windows 的資料夾。用不到就在 `config.local.mjs` 寫 `hermes: null, openclaw: null`。`tools/relay.mjs` 在 Herdr 終端裡代為收發：讀 inbox → 用 `docker exec` 的標準輸入把問題和附件送進容器 → 把回答和檔案寫回來。容器名稱、逾時在 [server/relay.mjs](server/relay.mjs) 開頭。再加別的容器代理，就在那裡的 `KINDS` 多寫一段。
+
+Hermes 用的訂閱外掛只傳文字，會丟掉圖片，所以附圖先由 `agy` 看過、寫成文字再交給它（[server/eyes.mjs](server/eyes.mjs)）。誰需要、用哪個模型，在 `config.mjs` 的 `EYES`；你的 Hermes 收得到圖就把 `members` 改成 `[]`。
 條件：會在 Herdr 回報狀態、能自己讀寫檔、啟動資料夾已經被它信任。
 
 ## 後台：回覆長度與角色卡
