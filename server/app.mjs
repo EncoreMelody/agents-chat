@@ -11,7 +11,7 @@ import { Router, OWNER } from "./router.mjs";
 import pkg from "../package.json" with { type: "json" };
 import { Outbox } from "./outbox.mjs";
 import { SESSION } from "./relay.mjs";
-import { Sessions } from "./sessions.mjs";
+import { Sessions, described, firstWords } from "./sessions.mjs";
 import { Store } from "./store.mjs";
 import { LIMIT, Personas } from "./persona.mjs";
 import { Prompts } from "./prompts.mjs";
@@ -214,7 +214,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (!session) return null;
     return sessions.of(n, session)?.no ?? (models.cli(n)?.named ? null : remember(n, null, iso(Date.now()))); // a name we chose, never used
   }
-  const howBack = (no) => (no ? `要換回去，在終端機打 chatroom resume ${no}` : "");
+  const howBack = (no) => (no ? `要換回去，按左邊的「以前的對話」，選 #${no}` : "");
 
   // What a message is about: files given with it, then files whose path it mentions.
   const INTERNAL = [join(WORKSPACE, "inbox"), join(WORKSPACE, "outbox"), join(WORKSPACE, "AGENT_RULES.md")].map((p) => slash(p).toLowerCase());
@@ -770,9 +770,18 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   // ---- back to an older conversation: the opposite of "new conversation" ----
   const day = (ts) => new Date(ts).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
   const welcome = (n, e) => { if (e.where) notice(e.where, `${MEMBERS[n].label} 接回了對話 #${e.no}，它記得 ${day(e.last)} 以前聊的。之後的訊息，下次點名時會一起給它`); };
+  api["/api/sessions"] = async () => ({
+    sessions: await Promise.all(described(sessions, router.rooms, (id) => store.messages(id)).map(async (e) => {
+      const now = Boolean(MEMBERS[e.agent] && herdr.terminals[e.agent] && !unused[e.agent] && (await idOf(e.agent)) === e.session);
+      return {
+        no: e.no, agent: e.agent, of: e.of, label: MEMBERS[e.agent]?.label ?? e.agent, last: e.last, now, gone: !now && await models.gone(e.of, e.session),
+        rooms: e.rooms.map(({ id, title, archived }) => ({ id, title, archived: Boolean(archived) })), said: e.said ? firstWords(e.said.body, 90) : null,
+      };
+    })),
+  });
   api["/api/sessions/resume"] = async (q, req) => {
     const e = sessions.find((await body(req)).no);
-    if (!e) throw new Error("沒有這個編號，用 chatroom sessions 看有哪些");
+    if (!e) throw new Error("沒有這個編號的對話");
     const { agent: n, of, session } = e;
     if (!Object.hasOwn(MEMBERS, of)) throw new Error(`設定檔裡已經沒有 ${of} 了`);
     const room = e.rooms.map((r) => router.rooms[r]).find(Boolean) ?? null;
@@ -783,7 +792,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       if (room.archived) router.archive(room.id, false);
       if (!room.members.includes(n)) join_(room.id, [n]);
     };
-    const said = { name: n, label: MEMBERS[n]?.label ?? n, room: room?.title ?? null, aside: null };
+    const said = { name: n, label: MEMBERS[n]?.label ?? n, room: room?.title ?? null, roomId: room?.id ?? null, aside: null };
     if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再接");
     if (live && !unused[n] && (await idOf(n)) === session) { enter(); return { ...said, already: true }; }
     if (await models.gone(of, session)) throw new Error(`對話 #${e.no} 的存檔已經不在了，接不回來。房間裡的紀錄還在`);

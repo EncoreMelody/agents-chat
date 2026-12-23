@@ -86,6 +86,25 @@ try {
   await panel.getByRole("button", { name: "收掉 agy-2" }).click(); await panel.getByRole("button", { name: "確定收掉" }).click();
   await panel.waitFor({ state: "detached" });
   await room.getByText("1 則訊息一起取消").waitFor();
+
+  // it was closed for good, and comes back with what it knew: from the list, into its room, even one that was swept away
+  await x.app.commands["room.archive"]({ room: id, archived: true }); await room.waitFor({ state: "detached" });
+  await side.getByRole("button", { name: "以前的對話" }).click();
+  const past = page.getByRole("dialog", { name: "以前的對話" }), one = past.getByRole("listitem").filter({ has: page.getByText("agy-2", { exact: true }) });
+  await one.getByText("二號做完了").waitFor(); await one.getByText("兩件事（已清掉）").waitFor();
+  await page.screenshot({ path: join(shots, "36-past.png") });
+  await past.getByRole("searchbox").fill("沒有這種東西"); await past.getByText("沒有符合").waitFor(); await past.getByRole("searchbox").fill("agy-2");
+  assert.equal(await past.getByRole("button", { name: /^接回/ }).count(), 1);
+  await one.getByRole("button", { name: /^接回/ }).click();
+  await past.waitFor({ state: "detached" });
+  await room.getByText(/agy-2 接回了對話/).waitFor();
+  assert.ok(members().includes("agy-2"));
+  await page.screenshot({ path: join(shots, "37-back.png") });
+  await side.getByRole("button", { name: "以前的對話" }).click(); await one.getByText("現在就是這段").waitFor();
+  await page.keyboard.press("Escape"); await past.waitFor({ state: "detached" });
+  await page.setViewportSize({ width: 390, height: 780 }); await page.waitForTimeout(300);
+  await side.getByRole("button", { name: "以前的對話" }).click(); await past.waitFor();
+  await page.screenshot({ path: join(shots, "38-past-phone.png") });
   assert.deepEqual(errors, []);
   console.log("UI twins OK", shots);
 } catch (e) { failed = e; for (const p of browser.contexts().flatMap((c) => c.pages())) await p.screenshot({ path: join(shots, "failed-twins.png") }).catch(() => {}); }

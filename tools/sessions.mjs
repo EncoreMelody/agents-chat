@@ -1,11 +1,10 @@
 // chatroom sessions [word]  /  chatroom resume <number>
 // The list is read from the files, so it also works while the chat is closed. Resuming is done by the bridge.
-import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DATA_DIR, HTTP_PORT, MEMBERS } from "../config.mjs";
 import { Models } from "../server/models.mjs";
-import { Sessions } from "../server/sessions.mjs";
+import { Sessions, described, firstWords } from "../server/sessions.mjs";
 import { Store } from "../server/store.mjs";
 
 const SHOW = 15;       // how many are listed
@@ -15,15 +14,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // online: names of the agents that are here now. gone(of, session): is its file no longer there?
 export async function listText({ dir, word = "", online = [], gone = async () => false }) {
-  const path = join(dir, "sessions.jsonl");
   const store = new Store(dir);
   const { router = {}, on = {}, unused = {} } = store.loadState();
-  const sessions = new Sessions(path);
-  const all = (existsSync(path) ? sessions.list() : []).map((e) => {
-    const rooms = e.rooms.map((id) => router.rooms?.[id]).filter(Boolean);
-    const said = rooms.flatMap((r) => store.messages(r.id).filter((m) => m.from === e.agent && sessions.at(e.agent, m.ts) === e.session)).reduce((a, m) => (a && a.ts > m.ts ? a : m), null);
-    return { ...e, rooms, said, last: said && said.ts > e.last ? said.ts : e.last };
-  }).sort((a, b) => b.last.localeCompare(a.last));
+  const all = described(new Sessions(join(dir, "sessions.jsonl")), router.rooms, (id) => store.messages(id));
   if (!all.length) return "還沒有紀錄。代理在房間裡說過話之後，就會出現在這裡。";
   const w = word.toLowerCase();
   const found = all.filter((e) => !w || e.agent.includes(w) || e.rooms.some((r) => r.title.toLowerCase().includes(w)));
@@ -34,7 +27,7 @@ export async function listText({ dir, word = "", online = [], gone = async () =>
     const mark = now ? "   ● 現在就是這段" : (await gone(e.of, e.session)) ? "   ✕ 對話檔已經不在，接不回" : "";
     lines.push(`#${e.no}  ${e.agent}   ${when(e.last)}${mark}`);
     lines.push(`     房間：${e.rooms.map((r) => r.title + (r.archived ? "（已清掉）" : "")).join("、") || "（沒在房間說過話）"}`);
-    if (e.said) lines.push(`     最後說：${[...e.said.body.replace(/\s+/g, " ")].slice(0, 50).join("")}`);
+    if (e.said) lines.push(`     最後說：${firstWords(e.said.body, 50)}`);
     lines.push("");
   }
   if (found.length > SHOW) lines.push(`還有 ${found.length - SHOW} 段更早的。加上代理或房間的名字可以縮小範圍：chatroom sessions agy\n`);

@@ -43,7 +43,7 @@ npm run build
 
 Other commands: `.\agents-chat.ps1 restart`, `stop`, `stop all` (agents too), `help`.
 
-An agent that was closed, or given a new conversation, can go back to an older one: `sessions` lists the conversations with a number, `resume 3` puts number 3 back into its room.
+An agent that was closed, or given a new conversation, can go back to an older one from "以前的對話" on the page, or from the command line: `sessions` lists the conversations with a number, `resume 3` puts number 3 back into its room.
 
 If PowerShell refuses to run scripts, use `powershell -ExecutionPolicy Bypass -File .\agents-chat.ps1`.
 

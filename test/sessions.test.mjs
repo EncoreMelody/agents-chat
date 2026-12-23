@@ -62,13 +62,17 @@ test("GM 換過別的對話再接回：回到清掉的房間，補上錯過的�
   await say(room, "agy", "你是 GM，寶劍藏在井底");
   await until(() => x.app.router && show().then((s) => /#1  agy/.test(s)));
   assert.equal((await api("/api/renew", { name: "agy" })).ok, true);
-  assert.ok(msgs(room).some((m) => /換了新對話.*chatroom resume 1/.test(m.body)), "says how to go back");
+  assert.ok(msgs(room).some((m) => /換了新對話.*「以前的對話」，選 #1/.test(m.body)), "says how to go back");
   await settled("agy");
   await say(room, "agy", "幫我查天氣");
   await say(room, "claude", "我推開酒館的門");
   await until(async () => /#2  agy.*現在就是這段/.test(await show()));
   await p.cmd({ do: "room.archive", room, archived: true });
   assert.match(await show("地下城"), /龍與地下城（已清掉）/);
+
+  const talks = (await api("/api/sessions")).sessions; // what the page shows
+  assert.deepEqual(talks.map((e) => [e.no, e.label, e.now, e.gone, e.rooms.map((r) => [r.title, r.archived]), e.said]).sort((a, b) => a[0] - b[0]).slice(0, 2),
+    [[1, "agy", false, false, [["龍與地下城", true]], "第 1 句"], [2, "agy", true, false, [["龍與地下城", true]], "第 2 句"]]);
 
   const said = await bring(1);
   assert.match(said, /agy 回到對話 #1，在房間「龍與地下城」/); assert.match(said, /chatroom resume 2/);
@@ -145,7 +149,7 @@ test("收掉的分身也接得回來，名字和房間都一樣；滿了會說",
   await p.cmd({ do: "member.add", of: "agy", room }); await settled("agy-2");
   await say(room, "agy-2", "你是誰"); await until(() => x.app.sessions.find(1));
   assert.ok((await p.cmd({ do: "member.remove", name: "agy-2" })).ok);
-  assert.match(msgs(room).at(-1).body, /收掉了 agy-2。.*chatroom resume 1/);
+  assert.match(msgs(room).at(-1).body, /收掉了 agy-2。.*「以前的對話」，選 #1/);
   assert.match(await bring(1), /agy-2 回到對話 #1/);
   assert.deepEqual(x.app.router.rooms[room].members, ["agy", "agy-2"]);
   assert.equal(x.herdr.argvs.at(-1).at(-2), "-s");

@@ -8,6 +8,7 @@ import Preview from "./Preview.jsx";
 import Ask from "./Ask.jsx";
 import Backstage from "./Backstage.jsx";
 import Side from "./Side.jsx";
+import Past from "./Past.jsx";
 import Face, { Icon } from "./Face.jsx";
 import "./style.css";
 
@@ -106,7 +107,8 @@ function App() {
   const s = useBus();
   const [adding, setAdding] = useState(false);
   const [backstage, setBackstage] = useState(null); // { who }: whose page it opens with
-  const old = useNewest(s.bridge?.version, Boolean(backstage));
+  const [past, setPast] = useState(null); // { word }: what the list of earlier conversations looks for at first
+  const old = useNewest(s.bridge?.version, Boolean(backstage || past));
   const [toast, setToast] = useState(null);
   const timer = useRef();
   const fail = useCallback((t) => { setToast(t); clearTimeout(timer.current); timer.current = setTimeout(() => setToast(null), 8000); }, []);
@@ -154,7 +156,7 @@ function App() {
       <div className="sidebox">
         {narrow && over && <div className="shade" onClick={() => setOver(false)} />}
         <Side open={narrow ? over : side} setOpen={narrow ? setOver : setSide} rooms={rooms} swept={swept} current={current} unread={unread} latest={latest}
-          onRoom={go} onRename={(id) => { go(id); setNaming(id); }} width={narrow ? null : sideWidth} onBack={back} onAdd={() => { setAdding(!adding); setOver(false); }} onSetup={(who) => { setBackstage({ who }); setOver(false); }}
+          onRoom={go} onRename={(id) => { go(id); setNaming(id); }} width={narrow ? null : sideWidth} onBack={back} onAdd={() => { setAdding(!adding); setOver(false); }} onSetup={(who) => { setBackstage({ who }); setOver(false); }} onPast={(word) => { setPast({ word }); setOver(false); }}
           agents={agents} bridge={s.bridge} asking={asking.length} onAsks={phone ? () => go(ASKS) : null} fail={fail} />
         {!narrow && side && <Edge width={sideWidth} setWidth={setSideWidth} />}
       </div>
@@ -183,6 +185,7 @@ function App() {
         </div>
       </div>
       {backstage && <Backstage start={backstage.who} close={() => setBackstage(null)} fail={fail} />}
+      {past && <Past start={past.word} agents={agents} close={(id) => { setPast(null); if (id) go(id); }} />}
       {toast && <div className="toast" role="alert">{toast}</div>}
     </>);
 }

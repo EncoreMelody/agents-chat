@@ -8,13 +8,13 @@ import Remove from "./Remove.jsx";
 
 // ===== can be changed =====
 const TILES = ["#2f7d5b", "#b4552d", "#4a62c4", "#8a4fb0", "#a13d74", "#1f6f9f", "#7a6a1f", "#5b6b78"]; // colours of the room letters
-const RENEW_WARNING = "它會忘記之前聊的，房間裡的對話還在。";
+const RENEW_WARNING = "它會忘記之前聊的，房間裡的對話還在。想換回來，到「以前的對話」。";
 // ==========================
 
 const colour = (id) => TILES[[...id].reduce((n, c) => (n * 31 + c.codePointAt(0)) >>> 0, 7) % TILES.length];
 export const Tile = ({ room }) => <i className={`tile ${room.working.length ? "busy" : ""}`} style={{ background: colour(room.id) }}>{[...room.title][0].toUpperCase()}</i>;
 
-function Agent({ a, onSetup, fail }) {
+function Agent({ a, onSetup, onPast, fail }) {
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
   const run = async (c) => { const r = await command(c); if (!r.ok) fail(r.error); };
@@ -31,11 +31,11 @@ function Agent({ a, onSetup, fail }) {
         {a.stuck && <button type="button" className="small" title="不再等這一輪，讓下一則送出" onClick={() => run({ do: "member.release", name: a.name })}>放行</button>}
         {(a.online || a.of) && !a.stuck && !a.launching && <button type="button" className="mini" aria-label={`${a.label} ${can}`} aria-expanded={sure} disabled={a.online && !free} title={a.online && !free ? `它做完這一輪才能${can}` : a.of ? can : "換新對話：從空白開始，比較省 token"} onClick={() => setSure(!sure)}><Icon name="message-square-plus" /></button>}
       </div>
-      {sure && (a.online || a.of) && <div className="sure"><p>{RENEW_WARNING}</p>{a.online && <button type="button" className="send" disabled={busy || !free} onClick={go}>{busy ? "正在換…" : "換新對話"}</button>}{a.of && <Remove a={a} fail={fail} />}<button type="button" className="quiet" disabled={busy} onClick={() => setSure(false)}>取消</button></div>}
+      {sure && (a.online || a.of) && <div className="sure"><p>{RENEW_WARNING}</p>{a.online && <button type="button" className="send" disabled={busy || !free} onClick={go}>{busy ? "正在換…" : "換新對話"}</button>}{a.of && <Remove a={a} fail={fail} />}<button type="button" className="quiet" onClick={() => { setSure(false); onPast(a.name); }}>以前的對話</button><button type="button" className="quiet" disabled={busy} onClick={() => setSure(false)}>取消</button></div>}
     </li>);
 }
 
-export default function Side({ open, setOpen, rooms, swept, current, unread, onRoom, onRename, width, onAdd, onBack, onSetup, agents, bridge, asking, onAsks, latest, fail }) {
+export default function Side({ open, setOpen, rooms, swept, current, unread, onRoom, onRename, width, onAdd, onBack, onSetup, onPast, agents, bridge, asking, onAsks, latest, fail }) {
   const [looking, setLooking] = useState(false); // at the rooms that were swept away
   useEffect(() => { if (!swept.length) setLooking(false); }, [swept.length]);
   const run = async (c) => { const r = await command(c); if (!r.ok) fail(r.error); };
@@ -57,8 +57,8 @@ export default function Side({ open, setOpen, rooms, swept, current, unread, onR
         </ul>
       </section>
       <section className="people" aria-label="代理">
-        <h2><span>代理</span></h2>
-        <ul className="crew">{agents.map((a) => <Agent key={a.name} a={a} onSetup={onSetup} fail={fail} />)}</ul>
+        <h2><span>代理</span><button type="button" className="mini past-open" title="以前的對話：接回某位代理聊過的一段" aria-label="以前的對話" onClick={() => onPast("")}><Icon name="history" /><b>以前的對話</b></button></h2>
+        <ul className="crew">{agents.map((a) => <Agent key={a.name} a={a} onSetup={onSetup} onPast={onPast} fail={fail} />)}</ul>
       </section>
       <footer>
         <button type="button" className="row" aria-label="後台" title="後台：模型、語氣和底層提示詞" onClick={() => onSetup(null)}><Icon name="settings" /><b>後台</b></button>

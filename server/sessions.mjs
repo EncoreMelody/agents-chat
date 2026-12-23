@@ -4,6 +4,17 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 const AGAIN_MS = 10 * 60000; // the same conversation in the same room: a new line only after this long
+
+// The list with what the owner knows them by: rooms with their names, and the last words. For the page and for "chatroom sessions".
+export function described(sessions, rooms, messages) {
+  return sessions.list().map((e) => {
+    const inRooms = e.rooms.map((id) => rooms?.[id]).filter(Boolean);
+    const said = inRooms.flatMap((r) => messages(r.id).filter((m) => m.from === e.agent && sessions.at(e.agent, m.ts) === e.session)).reduce((a, m) => (a && a.ts > m.ts ? a : m), null);
+    return { ...e, rooms: inRooms, said, last: said && said.ts > e.last ? said.ts : e.last };
+  }).sort((a, b) => b.last.localeCompare(a.last));
+}
+export const firstWords = (body, n) => [...body.replace(/\s+/g, " ")].slice(0, n).join("");
+
 const key = (of, session) => `${of}\n${session}`;
 
 export class Sessions {
