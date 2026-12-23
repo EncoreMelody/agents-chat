@@ -72,6 +72,20 @@ try {
   assert.equal(await said.evaluate((e) => e.style.getPropertyValue("--who")), x.config.MEMBERS.agy.color);
   await room.getByText("主人收掉了 agy-2").waitFor();
   await page.screenshot({ path: join(shots, "34-gone.png") });
+
+  // one that never reports its state, with a message waiting: its panel offers both ways out
+  assert.ok((await x.app.commands["member.add"]({ of: "agy", room: id })));
+  await until(() => x.herdr.terminals["agy-2"] && !x.app.router.busy["agy-2"]);
+  await side.locator(".crew b", { hasText: "agy-2" }).waitFor(); await sleep(400);
+  Object.assign(x.herdr.terminals["agy-2"], { state: "unknown", created: 0 });
+  await box.fill("@agy-2 還好嗎"); await box.press("Enter");
+  const panel = page.locator(".ask", { hasText: "agy-2" });
+  await panel.getByText("沒回報狀態").first().waitFor(); await until(() => x.app.router.queued("agy-2") === 1);
+  await panel.getByRole("button", { name: "換新對話" }).waitFor();
+  await page.screenshot({ path: join(shots, "35-silent.png") });
+  await panel.getByRole("button", { name: "收掉 agy-2" }).click(); await panel.getByRole("button", { name: "確定收掉" }).click();
+  await panel.waitFor({ state: "detached" });
+  await room.getByText("1 則訊息一起取消").waitFor();
   assert.deepEqual(errors, []);
   console.log("UI twins OK", shots);
 } catch (e) { failed = e; for (const p of browser.contexts().flatMap((c) => c.pages())) await p.screenshot({ path: join(shots, "failed-twins.png") }).catch(() => {}); }

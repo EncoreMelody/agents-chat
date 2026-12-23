@@ -1,9 +1,17 @@
 // A question from an agent's terminal, answered here instead of in Herdr.
 import React, { useCallback, useEffect, useState } from "react";
-import { answer, askOf } from "./files.js";
+import { answer, askOf, renew } from "./files.js";
+import Remove from "./Remove.jsx";
 import { gloss } from "./words.js";
 
 const PAD = [["up", "↑"], ["down", "↓"], ["left", "←"], ["right", "→"], ["enter", "Enter"], ["esc", "Esc"], ["tab", "Tab"], ["y", "y"], ["n", "n"]];
+
+// It never reported a state, so nothing that waits for it to finish will ever happen: both ways out are here.
+function WayOut({ a, fail }) {
+  const [busy, setBusy] = useState(false);
+  const go = async () => { setBusy(true); try { await renew(a.name); } catch (e) { fail(`${a.label} 沒有換新對話：${e.message}`); } setBusy(false); };
+  return <div className="wayout"><button type="button" className="send" disabled={busy} title="關掉重開，從空白開始；排隊的訊息會送給它" onClick={go}>{busy ? "正在換…" : "換新對話"}</button>{a.of && <Remove a={a} fail={fail} />}</div>;
+}
 
 export default function Ask({ agent, fail }) {
   const [q, setQ] = useState(null);
@@ -26,7 +34,8 @@ export default function Ask({ agent, fail }) {
   return (
     <section className="ask" aria-label={`${agent.label} 在問你`} style={{ "--who": agent.color }}>
       <header><b>{agent.label}</b> {agent.silent ? "沒回報狀態" : "在等你回答"}<button type="button" className="quiet" aria-pressed={all} onClick={() => setAll(!all)}>{all ? "只看問題" : "看整個終端"}</button></header>
-      {agent.silent && <span className="hint">畫面上有問題就在這裡回答。沒有的話是它沒開好，到代理名單按它右邊的「換新對話」重開，排隊的訊息會留著</span>}
+      {agent.silent && <span className="hint">畫面上有問題就在這裡回答。沒有的話是它沒開好：「換新對話」會重開，排隊的訊息會送給它{agent.of && "；不要了就「收掉」，排隊的訊息一起取消"}</span>}
+      {agent.silent && <WayOut a={agent} fail={fail} />}
       <pre>{all || !list ? q.screen : q.ask}</pre>
       {list && <div className="answers">{q.options.map((o) => {
         const zh = gloss(o.label);

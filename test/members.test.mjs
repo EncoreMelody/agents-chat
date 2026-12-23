@@ -89,7 +89,7 @@ test("一直沒回報狀態的終端：和「等你回答」分開標示，可�
   assert.equal(state().silent, false);
 });
 
-test("沒回報狀態的分身收得掉，問不到對話編號也不擋；忙碌和等回答的照舊不能重開", async (t) => {
+test("沒回報狀態的分身收得掉，有訊息在排隊、問不到對話編號也不擋；忙碌和等回答的照舊不能重開", async (t) => {
   const x = await boot({ agy: quiet, "agy-2": quiet });
   t.after(() => x.app.close());
   const p = await page(x.base); t.after(() => p.c.end(true));
@@ -106,9 +106,16 @@ test("沒回報狀態的分身收得掉，問不到對話編號也不擋；忙�
     assert.match((await renew()).error, /正在忙/);
   }
   x.herdr.terminals["agy-2"].state = "unknown";
-  await until(() => state().silent);
+  await p.cmd({ do: "say", room, to: ["agy-2"], text: "還好嗎" });
+  x.herdr.terminals["agy-2"].created = Date.now() + 60_000; // still starting: the message may yet be answered
+  await sleep(150);
+  assert.match((await p.cmd({ do: "member.remove", name: "agy-2" })).error, /還有訊息在等它/);
+  x.herdr.terminals["agy-2"].created = 0;
+  await until(() => state().silent && state().queued === 1);
   assert.ok((await p.cmd({ do: "member.remove", name: "agy-2" })).ok);
   assert.deepEqual(x.herdr.closed, ["agy-2"]);
+  assert.equal(x.herdr.sent.length, 0);
+  assert.ok(msgs(x, room).some((m) => m.from === "system" && m.body.includes("1 則訊息一起取消")));
 });
 
 test("狀態更新不會被後發的訊息擠掉", async (t) => {

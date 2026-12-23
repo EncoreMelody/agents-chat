@@ -211,6 +211,7 @@ table { border-collapse: collapse; font-size: 14px; min-width: 60%; } th, td { t
 .ask header { display: flex; align-items: center; gap: 6px; } .ask header b { color: var(--who); } .ask header button { margin-left: auto; font-size: 13px; }
 .ask pre { margin: 4px 0 8px; max-height: 36vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--sunk); border-radius: 6px; padding: 8px 10px; font: 13px/1.55 "Cascadia Mono", Consolas, "Microsoft JhengHei UI", monospace; }
 .answers { flex: none; display: grid; gap: 7px; } .answers button { text-align: left; padding: 4px 12px; line-height: 1.4; max-width: 100%; } .answers small { display: block; overflow-wrap: anywhere; } .answers .yes { background: var(--go); border-color: var(--go); color: var(--go-ink); } .answers .yes small { color: inherit; opacity: .8; }
+.wayout { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
 .pad9 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; } .pad9 button { min-width: 38px; }
 .role { font-size: 12px; color: var(--soft); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
 .alert button { padding: 0 9px; margin-left: 6px; }

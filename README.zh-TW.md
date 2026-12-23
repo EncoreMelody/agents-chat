@@ -11,7 +11,7 @@
 
 ## 安裝
 
-需要 Windows 11（只在這上面測過）、[Node.js](https://nodejs.org/) 22.19 以上（實測 26）、Herdr，和至少一種已經登入的代理 CLI。
+需要 Windows 11（只在這上面測過）、[Node.js](https://nodejs.org/) 24 以上（實測 26）、Herdr，和至少一種已經登入的代理 CLI。
 要預覽 Office 檔再裝 LibreOffice，影片和特殊圖檔要 ffmpeg。
 
 ```powershell
@@ -134,7 +134,7 @@ Hermes 用的訂閱外掛只傳文字，會丟掉圖片，所以附圖先由 `ag
 ## 測試
 
 - `npm test`：規則、檔案、安全，不花額度
-- `npm run test:compat`：同樣的測試在每個支援的 Node 版本（22.19 起）各跑一次，推上 GitHub 之前要跑
+- `npm run test:compat`：同樣的測試在每個支援的 Node 版本（24 起）各跑一次，推上 GitHub 之前要跑
 - `node test/ui.mjs`：用無頭瀏覽器走一遍畫面，用假代理，不花額度
 - `test/samples.py` 產生各格式樣本，`node test/formats.mjs <樣本資料夾>` 逐一轉檔；設 `SAMPLES=<樣本資料夾>` 時 `ui.mjs` 也會逐一打開
 

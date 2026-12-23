@@ -603,11 +603,12 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (router.busy[n] || herdr.terminals[n]?.state === "working") throw new Error("它正在忙，等它做完再收");
     const job = Object.values(tasks).find((t) => t.to === n && t.state === "open");
     if (job) throw new Error(`它還沒交卷：「${job.title}」。等它交卷，或先按「不追蹤了」`);
-    if (router.queued(n)) throw new Error("還有訊息在等它，等它回完再收");
+    const waiting = router.queued(n);
+    if (waiting && !silent(n)) throw new Error("還有訊息在等它，等它回完再收"); // a silent one would never answer them
     switching.add(n);
     let no;
     try { no = await aside(n); await herdr.close(n); } finally { switching.delete(n); }
-    for (const r of Object.values(router.rooms)) if (!r.archived && r.members.includes(n)) notice(r.id, `主人收掉了 ${label}。${howBack(no).replace("換回去", "接回這段對話")}`);
+    for (const r of Object.values(router.rooms)) if (!r.archived && r.members.includes(n)) notice(r.id, `主人收掉了 ${label}。${waiting ? `它沒回報狀態，還在等它的 ${waiting} 則訊息一起取消。` : ""}${howBack(no).replace("換回去", "接回這段對話")}`);
     router.forget(n, of);
     for (const o of [resume, fresh, blank, unused, talks, on, lost, rulesSeen, attention, hold, launchError, wakeLog]) delete o[n];
     personas.forget(n);

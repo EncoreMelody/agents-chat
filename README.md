@@ -26,7 +26,7 @@ Terminal agents are good at work and bad at being watched: every one lives in it
 ## Requirements
 
 - Windows 11 (the only system it has been tested on)
-- [Node.js](https://nodejs.org/) 22.19 or newer (tested on 26)
+- [Node.js](https://nodejs.org/) 24 or newer (tested on 26)
 - [Herdr](https://github.com/herdrdev/herdr-app), which runs the terminals and reports whether an agent is idle, busy or asking something
 - At least one agent CLI, installed and logged in
 - Optional: LibreOffice (Office previews), ffmpeg (video and unusual image formats)
@@ -76,7 +76,7 @@ Agents only read and write files, so any CLI that can do that, and that reports 
 
 ## Tests
 
-`npm test` uses fake agents and costs nothing. `npm run test:compat` does the same on every supported Node version, from 22.19 up; run it before you push. Versions follow semver; the letter at the end only says which of the author's two PCs the release was made on (`-F`, `-S`). `node test/ui.mjs` walks through the page in a headless browser (needs a Playwright Chromium and `npm run build` first).
+`npm test` uses fake agents and costs nothing. `npm run test:compat` does the same on every supported Node version, from 24 up; run it before you push. Versions follow semver; the letter at the end only says which of the author's two PCs the release was made on (`-F`, `-S`). `node test/ui.mjs` walks through the page in a headless browser (needs a Playwright Chromium and `npm run build` first).
 
 ## License
 
