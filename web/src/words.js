@@ -2,6 +2,7 @@ export function stateWord(a) {
   if (a.launching === "starting") return "正在開…";
   if (a.launching === "queued") return "排隊等著開";
   if (!a.online) return a.launchError ? "沒開成功" : "不在場";
+  if (a.silent) return "沒回報狀態";
   if (a.attention || a.state === "blocked") return "等你回答";
   return { working: "忙碌中", idle: "有空", done: "有空", error: "出錯了", unknown: "還沒回報狀態" }[a.state] ?? a.state;
 }

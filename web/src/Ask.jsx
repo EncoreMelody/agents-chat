@@ -25,7 +25,8 @@ export default function Ask({ agent, fail }) {
   const list = q.options.length > 0;
   return (
     <section className="ask" aria-label={`${agent.label} 在問你`} style={{ "--who": agent.color }}>
-      <header><b>{agent.label}</b> 在等你回答<button type="button" className="quiet" aria-pressed={all} onClick={() => setAll(!all)}>{all ? "只看問題" : "看整個終端"}</button></header>
+      <header><b>{agent.label}</b> {agent.silent ? "沒回報狀態" : "在等你回答"}<button type="button" className="quiet" aria-pressed={all} onClick={() => setAll(!all)}>{all ? "只看問題" : "看整個終端"}</button></header>
+      {agent.silent && <span className="hint">畫面上有問題就在這裡回答。沒有的話是它沒開好，到代理名單按它右邊的「換新對話」重開，排隊的訊息會留著</span>}
       <pre>{all || !list ? q.screen : q.ask}</pre>
       {list && <div className="answers">{q.options.map((o) => {
         const zh = gloss(o.label);

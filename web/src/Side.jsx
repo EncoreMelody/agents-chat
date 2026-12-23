@@ -18,7 +18,7 @@ function Agent({ a, onSetup, fail }) {
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
   const run = async (c) => { const r = await command(c); if (!r.ok) fail(r.error); };
-  const free = a.online && !a.launching && !a.attention && !a.room && ["idle", "done", "error"].includes(a.state);
+  const free = a.online && !a.launching && !a.room && (a.silent || (!a.attention && ["idle", "done", "error"].includes(a.state)));
   const go = async () => { setBusy(true); try { await renew(a.name); } catch (e) { fail(`${a.label} 沒有換新對話：${e.message}`); } setBusy(false); setSure(false); };
   const word = stateWord(a);
   const can = a.of ? "換新對話或收掉" : "換新對話"; // a second session can also be closed for good

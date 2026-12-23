@@ -123,6 +123,8 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     last.set(topic, s);
     publish(topic, value, true);
   };
+  // Open for a while and never said how it is. Its screen may show a menu, or its start went wrong.
+  const silent = (n) => { const t = herdr.terminals[n]; return t?.state === "unknown" && !launching.has(n) && Date.now() - t.created > LIMITS.silentMs; };
   const agentState = (n) => {
     const t = herdr.terminals[n];
     const b = router.busy[n];
@@ -130,7 +132,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     return {
       name: n, of: MEMBERS[n].of ?? null, more: canAdd(n), title: personas.get(n).title, label: MEMBERS[n].label, color: MEMBERS[n].color, icon: MEMBERS[n].icon ?? "agent", free: MEMBERS[n].free,
       online: Boolean(t), terminal: t ? `${t.name}（${t.address}）` : null, state: t?.state ?? "offline", kind: t?.kind ?? null,
-      room: b?.room ?? null, stuck: Boolean(b && t && now - b.at > LIMITS.noStartMs && t.state !== "working"), queued: router.queued(n), launching: launching.get(n) ?? (switching.has(n) ? "starting" : null), launchError: launchError[n] ?? null, attention: Boolean(attention[n]) || (t?.state === "unknown" && !launching.has(n) && now - t.created > LIMITS.silentMs),
+      room: b?.room ?? null, stuck: Boolean(b && t && now - b.at > LIMITS.noStartMs && t.state !== "working"), queued: router.queued(n), launching: launching.get(n) ?? (switching.has(n) ? "starting" : null), launchError: launchError[n] ?? null, attention: Boolean(attention[n]) || silent(n), silent: silent(n) && !attention[n],
       wakesLastHour: (wakeLog[n] ?? []).filter((x) => now - x < 3600_000).length,
     };
   };
@@ -727,7 +729,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   function mayReopen(n) {
     if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再換");
     const t = herdr.terminals[n];
-    if (t && (router.busy[n] || !["idle", "done", "error"].includes(t.state))) throw new Error("它正在忙，等它做完再換");
+    if (t && (router.busy[n] || !(silent(n) || ["idle", "done", "error"].includes(t.state)))) throw new Error("它正在忙，等它做完再換");
   }
   // change(): what is different afterwards. It gives back how to undo that, for when the terminal cannot be closed.
   async function reopen(n, keep, change) {

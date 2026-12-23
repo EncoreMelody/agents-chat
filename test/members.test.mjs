@@ -68,6 +68,49 @@ test("還沒回報狀態的終端絕不送字（畫面可能是選單），並�
   await until(() => msgs(x, room).some((m) => m.from === "agy"));
 });
 
+test("一直沒回報狀態的終端：和「等你回答」分開標示，可以重開，排隊的訊息會送到", async (t) => {
+  const x = await boot({ agy: ({ write }) => write("", "好") }, { limits: { silentMs: 600 } });
+  t.after(() => x.app.close());
+  const p = await page(x.base); t.after(() => p.c.end(true));
+  const { room } = await p.cmd({ do: "room.create", title: "沒開好", members: ["agy"] });
+  const renew = () => fetch(`${x.base}/api/renew`, { method: "POST", headers: { "x-chat-token": p.token }, body: JSON.stringify({ name: "agy" }) });
+  const state = () => p.seen.filter((s) => s.topic === "chat/agents/agy/status").at(-1).m;
+  Object.assign(x.herdr.terminals.agy, { state: "unknown", created: Date.now() });
+  await p.cmd({ do: "say", room, to: ["agy"], text: "在嗎" });
+  assert.equal((await renew()).ok, false); // it may still be starting
+  assert.equal(x.herdr.closed, undefined);
+  await until(() => state().silent);
+  assert.equal(state().attention, true);
+  assert.equal(x.herdr.sent.length, 0);
+  const r = await renew();
+  assert.ok(r.ok, await r.text());
+  assert.deepEqual(x.herdr.closed, ["agy"]);
+  await until(() => msgs(x, room).some((m) => m.from === "agy" && m.body.includes("好")));
+  assert.equal(state().silent, false);
+});
+
+test("沒回報狀態的分身收得掉，問不到對話編號也不擋；忙碌和等回答的照舊不能重開", async (t) => {
+  const x = await boot({ agy: quiet, "agy-2": quiet });
+  t.after(() => x.app.close());
+  const p = await page(x.base); t.after(() => p.c.end(true));
+  const { room } = await p.cmd({ do: "room.create", title: "分身", members: ["agy"] });
+  assert.ok((await p.cmd({ do: "member.add", of: "agy", room })).ok);
+  const state = () => p.seen.filter((s) => s.topic === "chat/agents/agy-2/status").at(-1)?.m;
+  const renew = async () => { const r = await fetch(`${x.base}/api/renew`, { method: "POST", headers: { "x-chat-token": p.token }, body: JSON.stringify({ name: "agy-2" }) }); return { ok: r.ok, ...(await r.json()) }; };
+  await until(() => x.herdr.terminals["agy-2"] && state() && !state().launching);
+  x.herdr.info = async () => null; // nothing is known about its conversation
+  for (const s of ["working", "blocked"]) {
+    x.herdr.terminals["agy-2"].state = s;
+    await sleep(150);
+    assert.equal(state().silent, false);
+    assert.match((await renew()).error, /正在忙/);
+  }
+  x.herdr.terminals["agy-2"].state = "unknown";
+  await until(() => state().silent);
+  assert.ok((await p.cmd({ do: "member.remove", name: "agy-2" })).ok);
+  assert.deepEqual(x.herdr.closed, ["agy-2"]);
+});
+
 test("狀態更新不會被後發的訊息擠掉", async (t) => {
   const x = await boot({ agy: quiet });
   t.after(() => x.app.close());
