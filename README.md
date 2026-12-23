@@ -43,6 +43,8 @@ npm run build
 
 Other commands: `.\agents-chat.ps1 restart`, `stop`, `stop all` (agents too), `help`.
 
+An agent that was closed, or given a new conversation, can go back to an older one: `sessions` lists the conversations with a number, `resume 3` puts number 3 back into its room.
+
 If PowerShell refuses to run scripts, use `powershell -ExecutionPolicy Bypass -File .\agents-chat.ps1`.
 
 Then press `＋` next to the message box to start an agent, type `@`, pick it, and say hello. The first time, an agent may ask whether it trusts the `workspace` folder; answer on the page or in its terminal.

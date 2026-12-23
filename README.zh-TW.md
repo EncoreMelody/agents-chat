@@ -52,6 +52,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\你的位置\agents-
 | 側欄寬度 | 拖曳側欄右緣，點兩下還原 |
 | 清掉房間 | 房間右上角的掃把；對話保留，要開回來按左側欄「清掉的房間」 |
 | 換新對話 | 左側欄代理右邊的對話框圖示。關掉終端、從空白對話重開；之後只給它換新之後的訊息，和你按「回覆」指到的那一則 |
+| 接回以前的對話 | `chatroom sessions` 看編號，`chatroom resume 3` 接回它的房間。重開機、收掉、換過新對話之後都可以 |
 | 一次看全部房間 | 分頁列最右邊的並排按鈕 |
 | 停下來 | 房間的「暫停」或左側欄下方的「全部暫停」：不再叫醒代理，正在做的不會中斷 |
 
@@ -79,13 +80,15 @@ Hermes 用的訂閱外掛只傳文字，會丟掉圖片，所以附圖先由 `ag
 - 後台顯示的是終端畫面上的型號；選過的型號存在 `data\personas.json`，沒選過就用 `config.mjs` 的 `model`。
 - 每家的「怎麼查清單、怎麼從畫面認型號、怎麼帶著型號接回對話」都在 `server/models.mjs` 的 `CLIS`。廠商改了畫面或指令，改那裡。
 - Claude Code 沒有查清單的指令，所以用別名（opus、sonnet、haiku、fable），永遠指向最新版；完整型號可以直接輸入。
-- opencode 沒有指定型號的啟動參數，寫在工作區的 `opencode.json`；接回舊對話會沿用舊型號，所以一律開新對話。
+- opencode 沒有指定型號的啟動參數，寫在工作區的 `opencode.json`；接回舊對話會沿用舊型號，所以換模型時一律開新對話。
 
 ## Herdr 與重開機
 
 - `start.ps1` 依序確認 Herdr 核心、Herdr 視窗、橋接器，缺哪個開哪個。核心用一般指令叫起來，**不要用 `hc server start`**：它會把目前這個 shell 的環境變數（IDE 或代理的權杖）帶給所有終端。
 - 重開機後 Herdr 會保留分頁，但裡面是空的 PowerShell。`server/herdr.mjs` 看終端原本執行的程式來分辨，這種終端記在 `revived`，不算在線、不會打字進去；橋接器啟動時會關掉它，再用正確的參數重開代理。
 - Herdr 的 Agent Resume 也會自動接回，但只有 Claude 帶齊參數，所以閒置的 `chat-*` 由橋接器重開一次。
+- 索引在 `data\sessions.jsonl`（`server/sessions.mjs`），一行是 `{ no, at, agent, of, session, room }`，只往後加。代理每次在房間發言時檢查，換了對話、換了房間、或同一段隔了 10 分鐘才寫。對話內容由各家程式自己存，這裡只記編號。
+- agy 接回後要等下一次回答才會告訴 Herdr 編號，拿到不存在的編號時會直接開空白對話。所以橋接器自己記著編號（`state.json` 的 `on`），接回前先確認對話檔還在（`CLIS` 的 `has`）。
 - `node test/reboot.mjs`：用隔離的 Herdr 核心模擬重開機，不碰真的終端。
 
 ## 底層提示詞
