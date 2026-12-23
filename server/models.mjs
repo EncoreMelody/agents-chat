@@ -29,6 +29,7 @@ export const CLIS = {
       .map(([id, name]) => ({ group: /^claude/.test(id) ? "Claude（額度少，省著用）" : "Gemini", id: id.trim(), name: name.trim() })),
     argv: ({ run: r, args, model, session, share, dirs = [], project }) => [...r, ...(model ? ["--model", model] : []), ...(session ? ["--conversation", session] : []),
       ...(project ? ["--project", project] : []), ...[...dirs, ...(share ? [share] : [])].flatMap((d) => ["--add-dir", d]), ...args],
+    app: "antigravity",
     outside: new AgyTalks(),
     // Its copy keeps the memory, but only the folders we name, and not the project: argv gives that one.
     copy: (e, { run: r }) => forkSession({ run: [...r, "acp"], id: e.id, cwd: e.cwd, dirs: e.dirs }),
@@ -41,6 +42,7 @@ export const CLIS = {
     argv: ({ run: r, args, model, session, from, share }) => [...r, ...(model ? ["--model", model] : []),
       ...(from ? ["--resume", from, "--fork-session", "--session-id", session] : session ? ["--resume", session] : []), ...(share ? ["--add-dir", share] : []), ...args],
     session: label,
+    app: "claude-code",
     outside: new ClaudeTalks(),
     has: async (id) => Boolean(await CLIS.claude.outside.find(id)),
   },
@@ -60,6 +62,7 @@ export const CLIS = {
       return [["free", "免費"], ["clinePass", "ClinePass（要訂閱）"], ["recommended", "付費（扣 Cline 點數）"]].flatMap(([k, group]) => (j[k] ?? []).map((m) => ({ group, id: m.id, name: m.name, note: m.description })));
     },
     argv: ({ run: r, args, model, session }) => [...r, ...args, ...(model ? ["-m", model] : []), ...(session ? ["--id", session] : [])],
+    app: "cline", // as Herdr calls it
     outside: new ClineTalks(),
     has: (id) => CLIS.cline.outside.has(id),
     copy: (e) => CLIS.cline.outside.copy(e.id),
@@ -90,6 +93,7 @@ export const CLIS = {
     },
     argv: ({ run: r, args, session }) => [...r, ...(session ? ["--session", session] : []), ...args],
     session: label,
+    app: "opencode",
     outside: new OpencodeTalks(),
     has: async (id) => Boolean(await CLIS.opencode.outside.find(id)),
     copy: async (e) => {
@@ -145,8 +149,14 @@ export class Models {
   async open(name, id) { try { return Boolean(await this.cli(name)?.outside?.isOpen?.(id)); } catch { return false; } }
   // Does this terminal (from "hc get") have that conversation open?
   async shows(name, id, info) {
-    const cli = this.cli(name), pid = await cli.outside.pid?.(id);
-    return pid !== undefined ? pid !== null && info.foreground?.pid === pid : (await this.session(name, info, false)) === id;
+    const pid = await this.cli(name).outside.pid?.(id);
+    return pid !== undefined ? pid !== null && info.foreground?.pid === pid : (await this.inside(name, info)) === id;
+  }
+  // Which conversation is in this terminal now? Null when we cannot tell. After /clear or /new it is another one.
+  async inside(name, info) {
+    const cli = this.cli(name), out = cli?.outside, app = info?.status?.app;
+    if (!out || (app && cli.app && app !== cli.app)) return null;
+    try { return (await (out.current ? out.current(info.foreground?.pid) : out.inTerminal ? out.inTerminal(info) : this.session(name, info, false))) ?? null; } catch { return null; }
   }
   // The id of a copy that is on the disk already, or null: the program makes it when it starts.
   async copy(name, e) {

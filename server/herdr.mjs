@@ -34,12 +34,13 @@ export class Herdr {
   }
   // The terminal on this PC, not one of ours, for which test(info) is true.
   async find(test) {
-    const { terminals = [] } = JSON.parse(await this.exec(this.hc, ["ls"]));
-    for (const t of terminals) {
-      if (t.name?.startsWith(this.prefix) || t.address.includes("/") || t.state !== "live") continue;
-      try { const i = JSON.parse(await this.exec(this.hc, ["get", t.address])); if (i.foreground?.pid && await test(i)) return { address: t.address, pid: i.foreground.pid, created: i.created_ms }; } catch { /* it ended just now */ }
-    }
+    for (const i of await this.owners()) if (await test(i)) return { address: i.address, pid: i.foreground.pid, created: i.created_ms };
     return null;
+  }
+  async owners() {
+    const { terminals = [] } = JSON.parse(await this.exec(this.hc, ["ls"]));
+    const mine = terminals.filter((t) => !t.name?.startsWith(this.prefix) && !t.address.includes("/") && t.state === "live");
+    return (await Promise.all(mine.map(async (t) => { try { return JSON.parse(await this.exec(this.hc, ["get", t.address])); } catch { return null; } }))).filter((i) => i?.foreground?.pid); // null: it ended just now
   }
 
   start() {
@@ -78,9 +79,9 @@ export class Herdr {
         let info;
         try { info = JSON.parse(await this.exec(this.hc, ["get", l.address])); } catch { if (this.terminals[member]) next[member] = this.terminals[member]; continue; } // no answer is not a "no"
         if (!Herdr.same(l, info) || !this.links[member]) continue;
-        const state = info.status?.state ?? "unknown";
+        const state = info.status?.state ?? (await this.stateOf?.(member)) ?? "unknown";
         if (state !== "unknown") this.readyAt[l.address] ??= Date.now();
-        next[member] = { name: l.address, address: l.address, pid: l.pid, turn: info.turn ?? 0, state, ready: this.readyAt[l.address], kind: info.status?.kind ?? null, created: l.created, linked: true };
+        next[member] = { name: l.address, address: l.address, pid: l.pid, turn: info.turn ?? 0, state, ready: this.readyAt[l.address], kind: info.status?.kind ?? null, created: l.created, linked: true, info };
       }
       for (const t of terminals) {
         if (!t.name?.startsWith(this.prefix) || t.address.includes("/") || t.state !== "live") continue;

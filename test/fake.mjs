@@ -18,6 +18,7 @@ export class FakeHerdr {
   up(n) { this.terminals[n] = { name: `chat-${n}`, address: `t-${n}`, state: "idle", kind: null, turn: 0, created: 0 }; }
   async start() {} stop() {} async refresh() {}
   // A terminal of the owner: own = { address, pid, created, info }
+  async owners() { return this.own ? [this.own.info] : []; }
   async find(test) { return this.own && await test(this.own.info) ? { address: this.own.address, pid: this.own.pid, created: 1 } : null; }
   link(n, l) { (this.links ??= {})[n] = l; this.up(n); Object.assign(this.terminals[n], { address: l.address, linked: true }); }
   unlink(n) { delete this.links?.[n]; delete this.terminals[n]; }

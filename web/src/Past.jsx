@@ -9,7 +9,6 @@ const INTRO = "接回後，那位代理會記得當時聊的內容，回到原�
 const INTRO_COPY = "這裡是你在群聊以外跟代理聊過的對話。「繼續」就是原本那段：還開著就直接接上它的終端，關掉了就在群聊裡開回來。「接副本」帶著同樣的記憶另開一份，原本那段不會動。";
 const LINK = "直接接上它現在的終端：在房間 @ 它，話會進終端；";
 const BOTH = "之後你在終端打的字和它的回答，也會出現在房間。";
-const ONE_WAY = "這種代理還不能反過來同步，在終端打的字不會出現在房間。";
 const MOVE = "會把原本這段搬進群聊。之後別在其他終端再開它，不然兩邊的內容會混在一起。";
 const PRIVATE = "它記得那段對話的全部內容，可能在房間裡說出來，房間裡的其他代理（包括免費模型）都看得到。";
 const SHOW = 60; // how many of those are listed at once
@@ -44,7 +43,7 @@ function Where({ e, rooms, free, busy, go, cancel }) {
       <button className="send" disabled={busy || (to === NEW && !title.trim())}>{busy ? "正在接…" : e.now ? (leave && inside.length ? "搬過去" : "加入") : e.no ? "接到這裡" : e.go ? (e.open ? "接上終端" : "在這裡繼續") : "接副本進來"}</button>
       <button type="button" className="quiet" disabled={busy} onClick={cancel}>取消</button>
       {inside.length > 0 && <label className="wide"><input type="checkbox" checked={leave} onChange={(ev) => setLeave(ev.target.checked)} />同時離開{inside.map((r) => `「${r.title}」`).join("")}</label>}
-      {!e.no && <p className="wrong">{e.go && (e.open ? LINK + (e.both ? BOTH : ONE_WAY) : MOVE)}{PRIVATE}{e.tokens > BIG && !(e.go && e.open) && `這段很長（約 ${wan(e.tokens)}），第一次回答要整段重讀，會用掉不少額度。`}</p>}
+      {!e.no && <p className="wrong">{e.go && (e.open ? LINK + BOTH : MOVE)}{PRIVATE}{e.tokens > BIG && !(e.go && e.open) && `這段很長（約 ${wan(e.tokens)}），第一次回答要整段重讀，會用掉不少額度。`}</p>}
       {from && open && <p className="wrong">這段聊過機密房間「{from.title}」的內容。接到一般房間後，它可能會說出來，免費模型也看得到。</p>}
     </form>);
 }

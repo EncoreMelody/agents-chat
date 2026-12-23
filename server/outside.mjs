@@ -20,6 +20,8 @@ const words = (s) => (s ?? "").replace(/<\/?(?:hc|user_input)\b[^>]*>/g, " ").re
 
 const alive = (pid) => { if (!Number.isInteger(pid) || pid < 1) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } }; // 0 only asks
 
+const runs = (info, word) => (info.foreground?.argv ?? []).some((a) => a.toLowerCase().includes(word)); // is that program in the terminal, and not a shell in the same folder?
+
 const HEAD = 256 << 10, TAIL = 512 << 10; // these files get tens of MB big: the folder stands at the start, title and size at the end
 const ROBOT = /^sdk/;                     // "claude -p" and programs built on it: nobody talked there
 export const folderName = (cwd) => cwd.replace(/[^A-Za-z0-9]/g, "-"); // how Claude Code calls the folder of a project
@@ -46,31 +48,61 @@ export function facts(text, folder) {
   return { cwd: cwd ?? first, title: given ?? title, tokens, robot };
 }
 
-// Typed by the owner, or the last words of a turn. Not: tools, thinking, what it says on the way, and what came from the chat itself.
+// What was said in a terminal, for the room: what the owner typed there, and the last words of a turn.
+// Not: tools, thinking, what it says on the way, and what came from the chat itself.
+// state.skip: the turn that is running came from the chat, its answer is there already. state.over: that turn has ended.
 const FROM_CHAT = /agents-chat bridge: new chat messages/;
 const clean = (s) => s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
-export function turns(text, { skip = false } = {}) {
+function teller({ skip = false, over = false } = {}) {
   const said = [];
-  const typed = (d, body, queued) => {
-    if (FROM_CHAT.test(body)) { skip = true; return; }
-    if (d.origin?.kind !== "human") { if (!queued) skip = false; return; } // news of its own work: no words of the owner, but the answer counts
-    const b = clean(body);
-    if (/^<hc /.test(b)) { skip = true; return; } // another terminal wrote this
-    skip = false;
-    if (b && !/^<(?:command-|local-command|bash-)/.test(b)) said.push({ from: "owner", body: b });
+  return {
+    typed(text) {
+      const b = clean(text);
+      over = false;
+      skip = FROM_CHAT.test(b) || /^<hc /.test(b); // the chat, or another terminal
+      if (!skip && b && !/^<(?:command-|local-command|bash-)/.test(b)) said.push({ from: "owner", body: b });
+    },
+    news() { if (over) skip = over = false; }, // of its own work: no words of the owner, but the answer counts
+    spoke(text) { const b = text.trim(); if (skip) over = true; else if (b) said.push({ from: "agent", body: b }); },
+    end: () => ({ said, state: { skip, over } }),
   };
-  for (const l of text.split("\n")) {
-    let d;
-    try { d = JSON.parse(l); } catch { continue; }
-    if (d.isSidechain || d.isMeta || d.isCompactSummary) continue;
+}
+const each = (text, fn) => { for (const l of text.split("\n")) { let d; try { d = JSON.parse(l); } catch { continue; } fn(d); } };
+// The new whole lines of a file that only grows. No from: only where it ends now.
+async function tail(path, from) {
+  if (!path || !existsSync(path)) return { at: from ?? 0, text: "" };
+  const { size } = await stat(path);
+  if (from == null || from > size) return { at: size, text: "" };
+  if (from === size) return { at: from, text: "" };
+  const f = await open(path, "r"), b = Buffer.alloc(Math.min(size - from, 4 << 20));
+  let n;
+  try { n = (await f.read(b, 0, b.length, from)).bytesRead; } finally { await f.close(); }
+  const end = b.subarray(0, n).lastIndexOf(10) + 1;
+  if (!end) return { at: n === 4 << 20 ? from + n : from, text: "" }; // one line of more than 4 MB is a picture
+  return { at: from + end, text: b.subarray(0, end).toString("utf8") };
+}
+export function turns(text, state) {
+  const t = teller(state);
+  each(text, (d) => {
+    if (d.isSidechain || d.isMeta || d.isCompactSummary) return;
     const c = d.message?.content;
+    const user = (o, words) => (o.origin?.kind === "human" || FROM_CHAT.test(words) ? t.typed(words) : t.news());
     if (d.type === "user") {
       const words = typeof c === "string" ? c : Array.isArray(c) && !c.some((x) => x.type === "tool_result") ? c.filter((x) => x.type === "text").map((x) => x.text).join("\n") : null;
-      if (words) typed(d, words, false);
-    } else if (d.type === "attachment" && d.attachment?.type === "queued_command" && typeof d.attachment.prompt === "string") typed(d.attachment, d.attachment.prompt, true); // typed while it was working
-    else if (d.type === "assistant" && !skip && d.message?.stop_reason === "end_turn") for (const x of c ?? []) if (x.type === "text" && x.text.trim()) said.push({ from: "agent", body: x.text.trim() });
-  }
-  return { said, state: { skip } };
+      if (words) user(d, words);
+    } else if (d.type === "attachment" && d.attachment?.type === "queued_command" && typeof d.attachment.prompt === "string") user(d.attachment, d.attachment.prompt); // typed while it was working
+    else if (d.type === "assistant" && d.message?.stop_reason === "end_turn") { const w = (c ?? []).filter((x) => x.type === "text").map((x) => x.text).join("\n\n"); if (w) t.spoke(w); }
+  });
+  return t.end();
+}
+export function agyTurns(text, state) {
+  const t = teller(state);
+  each(text, (d) => {
+    if (d.type === "USER_INPUT") t.typed(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(d.content ?? "")?.[1] ?? d.content ?? "");
+    else if (d.type === "SYSTEM_MESSAGE") t.news();
+    else if (d.type === "PLANNER_RESPONSE" && d.status === "DONE" && d.content && !d.tool_calls?.length) t.spoke(d.content);
+  });
+  return t.end();
 }
 
 export class ClaudeTalks {
@@ -87,21 +119,7 @@ export class ClaudeTalks {
   }
   // Which conversation is in this program now? After /clear it is another one.
   async current(pid) { try { return JSON.parse(await readFile(join(this.running, `${Number(pid)}.json`), "utf8")).sessionId ?? null; } catch { return null; } }
-  // What was typed in the terminal and answered there since "from" (a place in the file), for the room. No from: only where it ends now.
-  // state.skip: the turn that is running came from the chat, its answer is there already.
-  async since(id, from, state = {}) {
-    const path = await this.path(id);
-    if (!path) return { at: from ?? 0, said: [], state };
-    const { size } = await stat(path);
-    if (from == null || from > size) return { at: size, said: [], state };
-    if (from === size) return { at: from, said: [], state };
-    const f = await open(path, "r"), b = Buffer.alloc(Math.min(size - from, 4 << 20));
-    let n;
-    try { n = (await f.read(b, 0, b.length, from)).bytesRead; } finally { await f.close(); }
-    const end = b.subarray(0, n).lastIndexOf(10) + 1; // whole lines only
-    if (!end) return { at: n === 4 << 20 ? from + n : from, said: [], state }; // one line of more than 4 MB is a picture
-    return { at: from + end, ...turns(b.subarray(0, end).toString("utf8"), state) };
-  }
+  async since(id, from, state) { const { at, text } = await tail(await this.path(id), from); return { at, ...turns(text, state) }; }
   async path(id) {
     if (!/^[0-9a-f-]{36}$/.test(id ?? "") || !existsSync(this.root)) return null;
     for (const d of await readdir(this.root, { withFileTypes: true })) if (d.isDirectory() && existsSync(join(this.root, d.name, `${id}.jsonl`))) return join(this.root, d.name, `${id}.jsonl`);
@@ -140,7 +158,8 @@ class DbTalks {
 
 const folderOf = (uri) => { try { return fileURLToPath(uri); } catch { return null; } };
 export class AgyTalks extends DbTalks {
-  constructor(root = join(homedir(), ".gemini", "antigravity-cli")) { super(join(root, "conversation_summaries.db")); this.presence = join(root, "presence"); }
+  constructor(root = join(homedir(), ".gemini", "antigravity-cli")) { super(join(root, "conversation_summaries.db")); this.root = root; this.presence = join(root, "presence"); }
+  async since(id, from, state) { const { at, text } = await tail(join(this.root, "brain", basename(id), ".system_generated", "logs", "transcript_full.jsonl"), from); return { at, ...agyTurns(text, state) }; }
   // agy holds a lock on this file as long as the conversation is open, so reading it fails.
   async isOpen(id) {
     const path = join(this.presence, `${basename(id)}.lock`);
@@ -161,7 +180,33 @@ export class AgyTalks extends DbTalks {
 
 export class OpencodeTalks extends DbTalks {
   constructor(path = join(homedir(), ".local", "share", "opencode", "opencode.db")) { super(path); }
-  async isOpen() { return false; } // all its windows talk to one server, which keeps the order
+  async isOpen() { return false; } // all its windows talk to one server, which keeps the order; see inTerminal
+  // It writes the title of the conversation on its window. Two with the same title in one folder: do not guess.
+  async inTerminal(info) {
+    if (!runs(info, "opencode")) return null;
+    const t = /^OC \| (.+?)(\.\.\.|…)?$/.exec(info.title ?? ""), dir = (p) => (p ?? "").replaceAll("\\", "/").toLowerCase();
+    const l = t ? (await this.list()).filter((e) => dir(e.cwd) === dir(info.foreground?.cwd ?? info.cwd) && (t[2] ? e.title?.startsWith(t[1]) : e.title === t[1])) : [];
+    return l.length === 1 ? l[0].id : null;
+  }
+  async since(id, from, state) {
+    if (!existsSync(this.path)) return { at: from ?? 0, ...teller(state).end() };
+    const rows = await inDb(this.path, "select id, type, seq, data from session_message where session_id = ? and seq > ? order by seq", id, from ?? -1);
+    const t = teller(state);
+    let at = from ?? 0;
+    for (const [i, r] of rows.entries()) {
+      const d = JSON.parse(r.data);
+      if (r.type === "assistant" && !d.time?.completed && i === rows.length - 1) break; // still writing: look again
+      at = r.seq;
+      if (from == null) continue;
+      if (r.type === "user") t.typed(d.text ?? "");
+      else if (r.type === "synthetic") t.news();
+      else if (r.type === "assistant" && d.finish === "stop") {
+        const parts = d.content?.length ? d.content : (await inDb(this.path, "select type, data from session_part where message_id = ? order by ordinal", r.id)).map((x) => ({ ...JSON.parse(x.data), type: x.type }));
+        t.spoke(parts.filter((x) => x.type === "text").map((x) => x.text).join("\n\n"));
+      }
+    }
+    return { at, ...t.end() };
+  }
   get cols() { return "select id, title, directory, time_updated at from session_v2"; }
   get all() { return `${this.cols} where parent_id is null and time_archived is null`; }
   get one() { return `${this.cols} where id = ?`; }
@@ -180,6 +225,40 @@ export class ClineTalks extends DbTalks {
   }
   // Its windows share one server too; only an answer that is being written must not be disturbed.
   async isOpen(id) { const [r] = existsSync(this.path) ? await inDb(this.path, "select pid, status from sessions where session_id = ?", id) : []; return r?.status === "running" && alive(r.pid); }
+  // Which one is in this terminal: given on its command line, or the only one of this folder that began after the terminal and has not ended.
+  async inTerminal(info) {
+    if (!runs(info, "cline")) return null;
+    const argv = info.foreground?.argv ?? [], i = argv.indexOf("--id");
+    if (i > 0) return argv[i + 1] ?? null;
+    const l = existsSync(this.path) ? await inDb(this.path, "select session_id id from sessions where interactive = 1 and is_subagent = 0 and ended_at is null and replace(lower(cwd), '\\', '/') = ? and started_at >= ? limit 2",
+      (info.foreground?.cwd ?? info.cwd).replaceAll("\\", "/").toLowerCase(), new Date(info.created_ms).toISOString()) : [];
+    return l.length === 1 ? l[0].id : null;
+  }
+  // Started by hand it does not tell Herdr what it is doing, but its database knows.
+  async state(id) {
+    const [r] = existsSync(this.path) ? await inDb(this.path, "select status from sessions where session_id = ?", id) : [];
+    return { running: "working", idle: "idle", completed: "done", failed: "idle", cancelled: "idle" }[r?.status] ?? null;
+  }
+  // It writes the whole file anew each time. at: the time of the last message that was seen; state.file: the file as it was then.
+  async since(id, from, state = {}) {
+    const path = join(this.files, basename(id), `${basename(id)}.messages.json`), t = teller(state);
+    if (!existsSync(path)) return { at: from ?? 0, ...t.end() };
+    const file = (await stat(path)).mtimeMs;
+    if (from != null && file === state.file) return { at: from, said: [], state };
+    let messages;
+    try { ({ messages } = JSON.parse(await readFile(path, "utf8"))); } catch { return { at: from ?? 0, said: [], state }; } // being written
+    let at = from ?? 0;
+    for (const m of messages) {
+      if (!(m.ts > at)) continue;
+      at = m.ts;
+      if (from == null) continue;
+      const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content ?? [], text = parts.filter((x) => x.type === "text").map((x) => x.text).join("\n\n");
+      if (m.role === "user" && !parts.some((x) => x.type === "tool_result")) /^\[(?:SYSTEM|TASK RESUMPTION)\]/.test(text) ? t.news() : t.typed(/<user_input[^>]*>([\s\S]*?)<\/user_input>/.exec(text)?.[1] ?? text);
+      else if (m.role === "assistant" && text && !parts.some((x) => x.type === "tool_use")) t.spoke(text);
+    }
+    const e = t.end();
+    return { at, said: e.said, state: { ...e.state, file } };
+  }
   // Its database gets the line of a copy only when cline opens it.
   async has(id) { return /^\d+_\w+$/.test(id) && existsSync(join(this.files, id, `${id}.messages.json`)); }
   // cline can copy a conversation only from inside its own window. It is two small files, named after its number.

@@ -5,9 +5,9 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boot, page, sleep, until } from "./fake.mjs";
-import { AgyTalks, ClaudeTalks, ClineTalks, OpencodeTalks, folderName, turns } from "../server/outside.mjs";
+import { AgyTalks, ClaudeTalks, ClineTalks, OpencodeTalks, agyTurns, folderName, turns } from "../server/outside.mjs";
 import { forkSession } from "../server/acp.mjs";
-import { CLIS } from "../server/models.mjs";
+import { CLIS, Models } from "../server/models.mjs";
 import { Herdr } from "../server/herdr.mjs";
 
 const A = "aaaaaaaa-1111-4111-8111-111111111111", B = "bbbbbbbb-1111-4111-8111-111111111111";
@@ -196,6 +196,8 @@ test("繼續還開著的對話：接上那個終端，雙向同步，中斷連�
   const api = async (path, b = {}) => (await fetch(`${x.base}${path}`, { method: "POST", headers: { "x-chat-token": p.token }, body: JSON.stringify(b) })).json();
   const said = (room) => p.seen.filter((s) => s.topic === `chat/rooms/${room}/messages`).map((s) => s.m);
   const { room } = await p.cmd({ do: "room.create", title: "一", members: ["agy"] });
+  const cli = x.config.CLIS.claude.outside; cli.current = async () => B; const find = cli.find; cli.find = async (id) => (id === B ? { id: B, title: null, cwd: x.dir, last: "2026-01-01T00:00:00.000Z" } : find(id));
+  assert.deepEqual((await api("/api/outside")).talks.map((e) => [e.id, e.open]).sort(), [[A, true], [B, true]], "an open one is listed even if the list leaves it out"); delete cli.current;
   const r = await api("/api/outside/attach", { of: "claude", id: A, room, go: true }); assert.deepEqual([r.name, r.linked], ["claude-2", true]); assert.equal(h.argvs, undefined, "no program is started");
   await p.cmd({ do: "say", room, to: ["claude-2"], text: "你好" }); await until(() => got.length === 1 && !x.app.router.busy["claude-2"], 12000); assert.match(got[0], /connected this terminal/);
   news.push({ from: "owner", body: "終端打的 @agy" }, { from: "agent", body: "終端答的" });
@@ -206,4 +208,39 @@ test("繼續還開著的對話：接上那個終端，雙向同步，中斷連�
   // back again from the list, and then its program ends
   const again = await api("/api/sessions/resume", { no: x.app.sessions.list().find((e) => e.session === A).no }); assert.equal(again.linked, true, JSON.stringify(again));
   h.unlink("claude-2"); await until(() => said(room).some((m) => /終端關掉了/.test(m.body)), 15000); assert.equal(h.argvs, undefined);
+});
+
+test("agy 終端裡說的話", () => {
+  const u = (x) => line({ type: "USER_INPUT", content: `<USER_REQUEST>\n${x}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n時間\n</ADDITIONAL_METADATA>` }), a = (content, tool_calls) => line({ type: "PLANNER_RESPONSE", status: "DONE", content, tool_calls });
+  const said = (s) => agyTurns(s).said.map((m) => `${m.from}:${m.body}`), news = line({ type: "SYSTEM_MESSAGE", content: "x" });
+  assert.deepEqual(said(u("你好") + a("先看", [{}]) + line({ type: "GENERIC", content: "檔案" }) + a("好了")), ["owner:你好", "agent:好了"]);
+  const chat = u('<hc from="t1 agents-chat">agents-chat bridge: new chat messages. Read x</hc>');
+  assert.deepEqual(said(chat + news + a("已回報")), [], "news in the middle of a turn of the chat"); assert.deepEqual(said(chat + a("已回報") + news + a("背景跑完了")), ["agent:背景跑完了"]);
+});
+
+test("opencode：等它寫完才算，內容放在哪一種表都讀得到；用視窗標題認終端", async (t) => {
+  const d = temp(t), f = join(d, "oc.db"), m = "insert into session_message values (?,?,?,?,?)", j = JSON.stringify;
+  fill(f, "create table session_v2 (id, title, directory, time_updated, parent_id, time_archived); create table session_message (id, session_id, type, seq, data); create table session_part (message_id, ordinal, type, data)", [
+    ["insert into session_v2 values ('ses_a','修船計畫','D:/a',1,null,null),('ses_b','一樣','D:/a',1,null,null),('ses_c','一樣','D:/a',1,null,null)"],
+    [m, "1", "ses_a", "user", 1, j({ text: "你好" })], [m, "2", "ses_a", "assistant", 2, j({ time: { completed: 1 }, finish: "tool-calls", content: [{ type: "text", text: "先看" }] })],
+    [m, "3", "ses_a", "assistant", 5, j({ time: { completed: 1 }, finish: "stop", content: [] })], ["insert into session_part values ('3',0,'reasoning',?),('3',1,'text',?)", j({ text: "想" }), j({ text: "好了" })],
+    [m, "4", "ses_a", "user", 6, j({ text: "再來" })], [m, "5", "ses_a", "assistant", 7, j({ time: {}, content: [] })]]);
+  const o = new OpencodeTalks(f); assert.equal((await o.since("ses_a")).at, 6);
+  const v = await o.since("ses_a", 0); assert.deepEqual(v.said.map((x) => x.body), ["你好", "好了", "再來"]); assert.equal(v.at, 6);
+  fill(f, "", [["update session_message set data = ? where id = '5'", j({ time: { completed: 1 }, finish: "stop", content: [{ type: "text", text: "完成" }] })]]);
+  assert.deepEqual((await o.since("ses_a", v.at, v.state)).said, [{ from: "agent", body: "完成" }]);
+  const at = (title, cwd = "D:\\a") => o.inTerminal({ title, cwd, foreground: { argv: ["C:/x/opencode.exe"] } }); assert.equal(await o.inTerminal({ title: "OC | 修船計畫", cwd: "D:/a", foreground: { argv: ["pwsh.exe"] } }), null); assert.deepEqual([await at("OC | 修船計畫"), await at("OC | 修船..."), await at("OC | 一樣"), await at("OpenCode"), await at("OC | 修船計畫", "D:/b")], ["ses_a", "ses_a", null, null, null]);
+});
+
+test("cline：每次整個重寫的存檔只取新的；認終端時不猜", async (t) => {
+  const d = temp(t), id = "1_aaaaa", dir = join(d, "sessions", id); mkdirSync(dir, { recursive: true }); mkdirSync(join(d, "db"));
+  const f = join(dir, `${id}.messages.json`), tx = (text) => [{ type: "text", text }], l = [{ role: "user", ts: 1, content: tx('<user_input mode="act">你好</user_input>') }, { role: "assistant", ts: 2, content: [...tx("先看"), { type: "tool_use" }] }, { role: "user", ts: 3, content: [{ type: "tool_result" }] }, { role: "assistant", ts: 4, content: tx("好了") }];
+  const save = () => writeFileSync(f, JSON.stringify({ messages: l })), c = new ClineTalks(d); save();
+  assert.deepEqual((await c.since(id)).said, []); const v = await c.since(id, 0); assert.deepEqual(v.said.map((x) => x.body), ["你好", "好了"]);
+  await sleep(20); l.push({ role: "user", ts: 5, content: tx("[SYSTEM] x") }, { role: "assistant", ts: 6, content: tx("又好了") }); save(); assert.deepEqual((await c.since(id, v.at, v.state)).said, [{ from: "agent", body: "又好了" }]);
+  await sleep(20); writeFileSync(f, '{"mess'); assert.equal((await c.since(id, 4, {})).at, 4, "half written: look again");
+  const db = join(d, "db", "sessions.db"), add = "insert into sessions values (?, 'D:\\a', 1, 0, null, '2026-12-24T00:00:00.000Z', 'running')", info = { cwd: "D:/a", created_ms: Date.parse("2026-12-23"), foreground: { argv: ["node", "C:/x/cline"] } };
+  fill(db, "create table sessions (session_id, cwd, interactive, is_subagent, ended_at, started_at, status)", [[add, id]]); assert.equal(await c.state(id), "working"); assert.equal(await c.inTerminal({ ...info, foreground: { argv: ["pwsh.exe"] } }), null); assert.equal(await c.inTerminal(info), id); assert.equal(await c.inTerminal({ ...info, foreground: { argv: ["cline", "--id", "1_x"] } }), "1_x");
+  fill(db, "", [[add, "1_bbbbb"]]); assert.equal(await c.inTerminal(info), null);
+  const m = new Models({ members: { cline: { cli: "cline" } } }); assert.equal(await m.inside("cline", { ...info, status: { app: "opencode" } }), null, "another program in this folder");
 });

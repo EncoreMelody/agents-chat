@@ -453,13 +453,14 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   const following = new Set();
   async function follow(n, now) {
     const l = links[n];
-    if (following.has(n) || !herdr.reachable) return;
+    if (following.has(n) || !herdr.reachable || now - (l.seen ?? 0) < LIMITS.settleMs) return;
     following.add(n);
+    Object.defineProperty(l, "seen", { value: now, configurable: true, enumerable: false }); // not worth saving
     try {
       const read = models.cli(n)?.outside?.since;
       if (read) {
-        const now_ = await models.cli(n).outside.current?.(l.pid);
-        if (now_ && now_ !== l.id) Object.assign(l, { id: now_, at: 0, state: {} });
+        const other = herdr.terminals[n]?.info && await models.inside(n, herdr.terminals[n].info); // after /clear or /new
+        if (other && other !== l.id) Object.assign(l, { id: other, at: 0, state: {} });
         const v = await models.cli(n).outside.since(l.id, l.at, l.state);
         if (links[n] !== l) return;
         if (v.at !== l.at) { l.at = v.at; l.state = v.state; dirty = true; }
@@ -883,10 +884,16 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   api["/api/outside"] = async () => {
     const known = new Set([...sessions.list().map((e) => e.session), ...Object.values(forks).map((f) => f.id), ...Object.values(on)]);
     const read = (of) => models.cli(of).outside.list().catch((e) => { log(`${of}: its own conversations cannot be read: ${e.message}`); return []; }); // one must not hide the others
-    const all = await Promise.all(bases().map(async (of) => Promise.all((await read(of)).filter((e) => !known.has(e.id))
-      .map(async (e) => ({ open: await models.open(of, e.id), both: Boolean(models.cli(of).outside.since), of, id: e.id, title: e.title, folder: e.cwd, last: e.last, tokens: e.tokens ?? null, steps: e.steps ?? null, dirs: e.dirs ?? [], active: Date.now() - Date.parse(e.last) < ACTIVE_MS, lost: !existsSync(e.cwd) })))));
+    const infos = await herdr.owners?.().catch(() => []) ?? [];
+    const inside = new Map(await Promise.all(bases().map(async (of) => [of, (await Promise.all(infos.map((i) => models.inside(of, i)))).filter(Boolean)])));
+    const shown = new Set([...inside.values()].flat());
+    // One that is open belongs in the list, also when it is too new or too short for it.
+    const withOpen = async (of, l) => [...l, ...(await Promise.all(inside.get(of).filter((id) => !l.some((e) => e.id === id)).map((id) => models.cli(of).outside.find(id).catch(() => null)))).filter((e) => e?.cwd && e.last)];
+    const all = await Promise.all(bases().map(async (of) => Promise.all((await withOpen(of, await read(of))).filter((e) => !known.has(e.id))
+      .map(async (e) => ({ open: shown.has(e.id) || await models.open(of, e.id), of, id: e.id, title: e.title, folder: e.cwd, last: e.last, tokens: e.tokens ?? null, steps: e.steps ?? null, dirs: e.dirs ?? [], active: Date.now() - Date.parse(e.last) < ACTIVE_MS, lost: !existsSync(e.cwd) })))));
     return { talks: all.flat().sort((a, b) => b.last.localeCompare(a.last)) };
   };
+  const isOpen = async (of, id) => await models.open(of, id) || Boolean(await herdr.find?.((i) => models.shows(of, id, i)).catch(() => null));
   const nameIt = (e) => (e.title ?? "沒有標題").replace(/[\s"]+/g, " ").slice(0, 80);
   // The conversation is open in a terminal of the owner: that very terminal takes part. Nothing is started, copied or read again.
   async function connect(want, of, e, name = null, own = null) {
@@ -920,7 +927,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (!existsSync(e.cwd)) throw new Error(`它原本的資料夾不在了：${e.cwd}`);
     if (!want.room && !want.title) throw new Error("要選一個房間");
     if (want.go && Object.values(on).includes(e.id)) throw new Error("它已經在群聊裡了");
-    if (want.go && await models.open(of, e.id)) return connect(want, of, e);
+    if (want.go && await isOpen(of, e.id)) return connect(want, of, e);
     // A second session that has not said a word yet is taken before another one is opened: that costs no memory.
     const spare = family(MEMBERS, of).find((n) => MEMBERS[n].of && unused[n] && herdr.terminals[n] && !launching.has(n) && !switching.has(n) && !router.busy[n] && !router.queued(n)
       && ["idle", "done"].includes(herdr.terminals[n].state) && !Object.values(tasks).some((t) => t.to === n && t.state === "open"));
@@ -961,7 +968,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再接");
     if (live && !unused[n] && (await idOf(n)) === session) return done({ already: true });
     if (await models.gone(of, session)) throw new Error(`對話 #${e.no} 的存檔已經不在了，接不回來。房間裡的紀錄還在`);
-    if (await models.open(of, session)) return connect(want, of, await models.cli(of).outside.find(session), n, e.rooms.map((r) => router.rooms[r]).find(Boolean) ?? null);
+    if (await isOpen(of, session)) return connect(want, of, await models.cli(of).outside.find(session), n, e.rooms.map((r) => router.rooms[r]).find(Boolean) ?? null);
     if (live) {
       mayReopen(n);
       const job = Object.values(tasks).find((t) => t.to === n && t.state === "open");
@@ -1079,6 +1086,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   await listen(server, HTTP_PORT);
   await listen(tcp, MQTT_PORT);
 
+  herdr.stateOf = async (n) => { try { return await models.cli(n)?.outside?.state?.(links[n]?.id); } catch { return null; } }; // for a linked terminal that does not report
   herdr.onChange = () => sync();
   await herdr.start();
   // Agents that were here before a reboot come back by themselves, with our options and their old conversation.
