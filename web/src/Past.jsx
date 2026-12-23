@@ -6,8 +6,9 @@ import { speaker } from "./twins.js";
 
 // ===== can be changed =====
 const INTRO = "接回後，那位代理會記得當時聊的內容，回到原本的房間繼續，也可以選別的房間。它現在那段會先收著，也能從這裡換回來。";
-const INTRO_COPY = "這裡是你在群聊以外跟代理聊過的對話（目前支援 Claude）。接進來的是副本，帶著同樣的記憶；原本那段不會動，兩邊之後各聊各的。";
+const INTRO_COPY = "這裡是你在群聊以外跟代理聊過的對話。接進來的是副本，帶著同樣的記憶；原本那段不會動，兩邊之後各聊各的。";
 const PRIVATE = "它記得那段對話的全部內容，可能在房間裡說出來，房間裡的其他代理（包括免費模型）都看得到。";
+const SHOW = 60; // how many of those are listed at once
 const BIG = 150000; // tokens: from here on the page says that a copy is expensive
 const EMPTY = "還沒有紀錄。代理在房間裡說過話之後，就會出現在這裡。";
 // ==========================
@@ -57,21 +58,22 @@ function Outside({ rooms, agents, close }) {
     try { close((await bringCopy(e.of, e.id, where)).roomId); } catch (x) { setNote(`沒有接進來：${x.message}`); setBusy(false); }
   };
   const w = word.trim().toLowerCase();
-  const found = (all ?? []).filter((e) => !w || [e.title, e.folder, e.id].some((t) => t?.toLowerCase().includes(w)));
+  const found = (all ?? []).filter((e) => !w || [e.title, e.folder, ...e.dirs, e.id, e.of, speaker(agents, e.of)?.label].some((t) => t?.toLowerCase().includes(w)));
   return <>
     <p>{INTRO_COPY}</p>
-    <input type="search" value={word} placeholder="找標題或資料夾" aria-label="找群聊以外的對話" onChange={(e) => setWord(e.target.value)} />
+    <input type="search" value={word} placeholder="找標題、資料夾或代理" aria-label="找群聊以外的對話" onChange={(e) => setWord(e.target.value)} />
     {note && <p className="wrong" role="alert">{note}</p>}
     <ul>
-      {found.map((e) => <li key={e.id} aria-label={e.title ?? "沒有標題"}>
+      {found.slice(0, SHOW).map((e) => <li key={e.id} aria-label={e.title ?? "沒有標題"}>
         <Face a={speaker(agents, e.of) ?? { name: e.of, online: false }} />
         <div><header><b>{e.title ?? "沒有標題"}</b><small>{when(e.last)}</small></header>
-          <small title={e.folder}>{e.folder}{e.tokens ? `・約 ${wan(e.tokens)}` : ""}</small></div>
+          <small title={[e.folder, ...e.dirs].join("\n")}>{speaker(agents, e.of)?.label ?? e.of}・{e.folder}{e.dirs.length > 0 && ` 等 ${e.dirs.length + 1} 個資料夾`}{e.tokens ? `・約 ${wan(e.tokens)}` : e.steps ? `・${e.steps} 步` : ""}</small></div>
         {e.active && <small className="here" title="剛剛還有人在用。副本只會有到現在為止的內容">使用中</small>}
         {e.lost ? <small title="它原本的資料夾不在了">資料夾不在了</small>
           : <button type="button" className="quiet" disabled={busy} aria-expanded={asking === e.id} onClick={() => setAsking(asking === e.id ? null : e.id)}>接副本…</button>}
         {asking === e.id && <Where e={{ ...e, rooms: [] }} rooms={rooms} free={speaker(agents, e.of)?.free} busy={busy} go={(v) => go(e, v)} cancel={() => setAsking(null)} />}
       </li>)}
+      {found.length > SHOW && <li className="none">還有 {found.length - SHOW} 段更早的，打字可以縮小範圍。</li>}
       {!all && <li className="none">正在找…</li>}
       {all && !found.length && <li className="none">{all.length ? `沒有符合「${word}」的對話。` : "這台電腦上沒有找到其他對話。"}</li>}
     </ul></>;

@@ -1,9 +1,21 @@
 // Conversations that were never in the chat: what a program keeps of its own work, in its own folder. Read only.
-// So far Claude Code: ~/.claude/projects/<the folder it ran in>/<id>.jsonl
+// Each reader has list() and find(id). An entry: { id, cwd, title, last } and what the program knows besides:
+// tokens (how much it reads again), steps, dirs (more folders than cwd), project (agy).
+//   Claude Code: ~/.claude/projects/<the folder it ran in>/<id>.jsonl
+//   agy, opencode, cline: a small database each
 import { existsSync } from "node:fs";
-import { open, readdir, stat } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const inDb = async (path, sql, ...args) => { // read only: these files belong to the programs
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path, { readOnly: true });
+  try { return db.prepare(sql).all(...args); } finally { db.close(); }
+};
+// Words for the list from the first thing that was said, without what Herdr and cline put around it.
+const words = (s) => (s ?? "").replace(/<\/?(?:hc|user_input)\b[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || null;
 
 const HEAD = 256 << 10, TAIL = 512 << 10; // these files get tens of MB big: the folder stands at the start, title and size at the end
 const ROBOT = /^sdk/;                     // "claude -p" and programs built on it: nobody talked there
@@ -55,5 +67,61 @@ export class ClaudeTalks {
     if (!/^[0-9a-f-]{36}$/.test(id ?? "") || !existsSync(this.root)) return null;
     for (const d of await readdir(this.root, { withFileTypes: true })) if (d.isDirectory() && existsSync(join(this.root, d.name, `${id}.jsonl`))) return this.look(d.name, `${id}.jsonl`);
     return null;
+  }
+}
+
+class DbTalks {
+  constructor(path) { this.path = path; }
+  async list() { return existsSync(this.path) ? (await inDb(this.path, this.all)).map((r) => this.entry(r)).filter((e) => e?.cwd).sort((a, b) => b.last.localeCompare(a.last)) : []; }
+  async find(id) { const [r] = /^\w[\w-]{5,79}$/.test(id ?? "") && existsSync(this.path) ? await inDb(this.path, this.one, id) : []; return r ? this.entry(r) : null; }
+}
+
+const folderOf = (uri) => { try { return fileURLToPath(uri); } catch { return null; } };
+export class AgyTalks extends DbTalks {
+  constructor(root = join(homedir(), ".gemini", "antigravity-cli")) { super(join(root, "conversation_summaries.db")); }
+  get cols() { return "select conversation_id id, title, preview, step_count steps, last_modified_time at, workspace_uris uris, project_id project from conversation_summaries"; }
+  // Without a title and with one answer: a task that a script gave it ("agy -p"), nobody talked there.
+  get all() { return `${this.cols} where parent_conversation_id = '' and (title <> '' or step_count > 2)`; }
+  get one() { return `${this.cols} where conversation_id = ?`; }
+  entry(r) {
+    let dirs = [];
+    try { dirs = JSON.parse(r.uris).map(folderOf).filter(Boolean); } catch { /* it had no folder */ }
+    return { id: r.id, title: r.title || words(r.preview), cwd: dirs[0] ?? null, dirs: dirs.slice(1), project: r.project && r.project !== "default-cli-project" ? r.project : null, steps: r.steps, last: new Date(r.at.replace(" ", "T").replace(/(\.\d{3})\d+/, "$1")).toISOString() };
+  }
+}
+
+export class OpencodeTalks extends DbTalks {
+  constructor(path = join(homedir(), ".local", "share", "opencode", "opencode.db")) { super(path); }
+  get cols() { return "select id, title, directory, time_updated at from session_v2"; }
+  get all() { return `${this.cols} where parent_id is null and time_archived is null`; }
+  get one() { return `${this.cols} where id = ?`; }
+  entry(r) { return { id: r.id, title: r.title || null, cwd: r.directory, last: new Date(r.at).toISOString() }; }
+}
+
+export class ClineTalks extends DbTalks {
+  constructor(root = join(homedir(), ".cline", "data")) { super(join(root, "db", "sessions.db")); this.files = join(root, "sessions"); }
+  get cols() { return "select session_id id, cwd, prompt, metadata_json meta, updated_at at from sessions"; }
+  get all() { return `${this.cols} where is_subagent = 0`; }
+  get one() { return `${this.cols} where session_id = ?`; }
+  entry(r) {
+    let title = null;
+    try { title = JSON.parse(r.meta)?.title; } catch { /* it has none */ }
+    return existsSync(join(this.files, r.id, `${r.id}.messages.json`)) ? { id: r.id, title: words(title) ?? words(r.prompt), cwd: r.cwd, last: new Date(r.at).toISOString() } : null;
+  }
+  // Its database gets the line of a copy only when cline opens it.
+  async has(id) { return /^\d+_\w+$/.test(id) && existsSync(join(this.files, id, `${id}.messages.json`)); }
+  // cline can copy a conversation only from inside its own window. It is two small files, named after its number.
+  async copy(id) {
+    if (!await this.has(id)) throw new Error("找不到它的存檔");
+    const to = `${Date.now()}_${Math.random().toString(36).slice(2, 7).padEnd(5, "0")}`, dir = join(this.files, to);
+    await mkdir(dir);
+    try {
+      for (const f of [`${id}.json`, `${id}.messages.json`]) {
+        const text = (await readFile(join(this.files, id, f), "utf8")).replaceAll(id, to);
+        JSON.parse(text); // half written: better no copy than a broken one
+        await writeFile(join(dir, f.replace(id, to)), text);
+      }
+    } catch (e) { await rm(dir, { recursive: true, force: true }); throw e; }
+    return to;
   }
 }

@@ -12,7 +12,7 @@ let slow = 6000;
 const say = (words) => async ({ write }) => { await sleep(slow); write("", words); };
 const x = await boot({ agy: say("一號做完了"), "agy-2": say("二號做完了"), "agy-3": say("三號"), claude: say("好"), hermes: say("好") }, { offline: ["agy-2", "agy-3"] });
 const OLD = "11111111-2222-4333-8444-555555555555";
-const talk = { id: OLD, title: "修船筆記", cwd: x.dir, tokens: 364000, last: new Date().toISOString() };
+const talk = { id: OLD, title: "修船筆記", cwd: x.dir, tokens: 364000, dirs: ["D:/dock"], last: new Date().toISOString() };
 x.config.CLIS.claude = { ...x.config.CLIS.claude };
 x.config.CLIS.claude.outside = { list: async () => [talk], find: async (i) => (i === OLD ? talk : null) };
 const browser = await openBrowser();

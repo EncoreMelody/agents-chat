@@ -485,11 +485,14 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
           const session = again ?? (models.cli(n)?.named ? talks[n] : null) ?? null;
           // A copy is made by its program when it starts; it is on the disk only after its first answer.
           const copy = session && forks[n]?.id === session && await models.gone(n, session) ? forks[n] : null;
-          const home = copy?.cwd ?? (session ? await models.home(n, session) : null); // it knows the files of that folder
-          const cwd = home ?? MEMBERS[n].cwd ?? WORKSPACE;
-          const share = home && resolve(home).toLowerCase() !== resolve(WORKSPACE).toLowerCase() ? slash(WORKSPACE) : null;
+          const usual = MEMBERS[n].cwd ?? WORKSPACE;
+          const fork = session && forks[n]?.id === session ? forks[n] : null;
+          const home = fork ?? (session ? await models.home(n, session) : null); // it knows the files of that folder
+          const away = home && resolve(home.cwd).toLowerCase() !== resolve(usual).toLowerCase();
+          const cwd = away ? home.cwd : usual;
+          const share = away ? slash(WORKSPACE) : null; // the mail folders are there
           if (copy && await models.gone(n, copy.from)) throw new Error("原本那段對話的存檔不在了，做不出副本");
-          await herdr.launch(n, models.argv(n, { model: modelOf(n), session, cwd, from: copy?.from, share }), cwd);
+          await herdr.launch(n, models.argv(n, { model: modelOf(n), session, cwd, from: copy?.from, share, dirs: (home?.dirs ?? []).filter((d) => existsSync(d) && resolve(d).toLowerCase() !== resolve(WORKSPACE).toLowerCase()), project: fork?.project ?? home?.project ?? null }), cwd);
           delete resume[n];
           if (session) on[n] = session; else delete on[n];
           if (!session && !models.cli(n)?.named) { delete lost[n]; delete forks[n]; fresh[n] = iso(Date.now()); unused[n] = true; delete rulesSeen[n]; dirty = true; }
@@ -842,8 +845,9 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   const ACTIVE_MS = 3 * 60000; // written to just now: somebody is working in it
   api["/api/outside"] = async () => {
     const known = new Set([...sessions.list().map((e) => e.session), ...Object.values(forks).map((f) => f.id)]);
-    const all = await Promise.all(bases().map(async (of) => (await models.cli(of).outside.list()).filter((e) => !known.has(e.id))
-      .map((e) => ({ of, id: e.id, title: e.title, folder: e.cwd, last: e.last, tokens: e.tokens, active: Date.now() - Date.parse(e.last) < ACTIVE_MS, lost: !existsSync(e.cwd) }))));
+    const read = (of) => models.cli(of).outside.list().catch((e) => { log(`${of}: its own conversations cannot be read: ${e.message}`); return []; }); // one must not hide the others
+    const all = await Promise.all(bases().map(async (of) => (await read(of)).filter((e) => !known.has(e.id))
+      .map((e) => ({ of, id: e.id, title: e.title, folder: e.cwd, last: e.last, tokens: e.tokens ?? null, steps: e.steps ?? null, dirs: e.dirs ?? [], active: Date.now() - Date.parse(e.last) < ACTIVE_MS, lost: !existsSync(e.cwd) }))));
     return { talks: all.flat().sort((a, b) => b.last.localeCompare(a.last)) };
   };
   api["/api/outside/attach"] = async (q, req) => {
@@ -860,15 +864,18 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (!spare && !canAdd(of)) throw new Error(`${MEMBERS[of].label} 已經有 ${MAX_SAME} 個，而且都聊過了。先收掉一個再接`);
     const n = spare ?? nextName(MEMBERS, of);
     const to = destination({ ...want, leave: Boolean(spare) }, of, n);
+    let made;
+    try { made = await models.copy(of, e); } catch (x) { throw new Error(`${MEMBERS[of].label} 做不出副本：${x.message}`); }
+    if (spare ? launching.has(n) || switching.has(n) || router.busy[n] || !unused[n] : Object.hasOwn(MEMBERS, n)) throw new Error("剛剛有別的變動，請再按一次"); // that took a moment
     if (!spare) makeTwin(of, n);
     const title = (e.title ?? "沒有標題").replace(/[\s"]+/g, " ").slice(0, 80);
     const change = () => {
       const undo = blankSheet(n);
-      const copy = randomUUID();
-      forks[n] = { from: e.id, id: copy, cwd: e.cwd, title };
+      const copy = made ?? randomUUID();
+      forks[n] = { from: e.id, id: copy, cwd: e.cwd, dirs: e.dirs ?? [], project: e.project ?? null, title };
       resume[n] = copy;
       fresh[n] = iso(Date.now());
-      back[n] = { title, where: to.id, hello: `${MEMBERS[n].label} 帶著「${title}」的記憶進來了。這是副本，原本那段不受影響，兩邊之後各聊各的。它在原本的資料夾工作：${e.cwd}` };
+      back[n] = { title, where: to.id, hello: `${MEMBERS[n].label} 帶著「${title}」的記憶進來了。這是副本，原本那段不受影響，兩邊之後各聊各的。它在原本的資料夾工作：${[e.cwd, ...(e.dirs ?? [])].join("、")}` };
       return undo;
     };
     if (spare) await reopen(n, false, change);

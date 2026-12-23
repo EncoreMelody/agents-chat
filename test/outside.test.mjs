@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boot, page, sleep, until } from "./fake.mjs";
-import { ClaudeTalks, folderName } from "../server/outside.mjs";
+import { AgyTalks, ClaudeTalks, ClineTalks, OpencodeTalks, folderName } from "../server/outside.mjs";
+import { forkSession } from "../server/acp.mjs";
 import { CLIS } from "../server/models.mjs";
 
 const A = "aaaaaaaa-1111-4111-8111-111111111111", B = "bbbbbbbb-1111-4111-8111-111111111111";
@@ -28,6 +30,61 @@ test("Claude 的啟動參數：副本、接回、另一個資料夾", () => {
   const go = (v) => CLIS.claude.argv({ run: ["claude"], args: ["--x"], ...v });
   assert.deepEqual(go({ session: B, from: A, share: "W" }), ["claude", "--resume", A, "--fork-session", "--session-id", B, "--add-dir", "W", "--x"]);
   assert.deepEqual(go({ session: B }), ["claude", "--resume", B, "--x"]);
+});
+
+const temp = (t) => { const d = mkdtempSync(join(tmpdir(), "agents-chat-out-")); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
+const fill = (path, sql, rows) => { const db = new DatabaseSync(path); db.exec(sql); for (const [q, ...a] of rows) db.prepare(q).run(...a); db.close(); };
+
+test("讀 agy、opencode、cline 的存檔", async (t) => {
+  const d = temp(t), add = "insert into conversation_summaries values (?,?,?,?,?,?,?,?)", at = "2026-12-23 15:22:20.8985583+00:00";
+  fill(join(d, "conversation_summaries.db"), "create table conversation_summaries (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, project_id, parent_conversation_id)", [
+    [add, "conv-aaaa", "", "<hc from=\"t1\">修 船</hc> 吧", 9, at, '["file:///D:/a%20b","file:///D:/%E8%88%B9"]', "p-1", ""], [add, "conv-bbbb", "", "一次性的工作", 2, at, '["file:///D:/a"]', "default-cli-project", ""],
+    [add, "conv-cccc", "子代理", "", 9, at, '["file:///D:/a"]', "", "conv-aaaa"], [add, "conv-dddd", "沒有資料夾", "", 9, at, "", "", ""]]);
+  const agy = new AgyTalks(d);
+  assert.deepEqual(await agy.list(), [{ id: "conv-aaaa", title: "修 船 吧", cwd: "D:\\a b", dirs: ["D:\\船"], project: "p-1", steps: 9, last: "2026-12-23T15:22:20.898Z" }]);
+  assert.equal((await agy.find("conv-bbbb")).project, null); assert.equal(await agy.find("conv-none"), null); assert.equal(await agy.find("' or 1=1"), null);
+
+  fill(join(d, "oc.db"), "create table session_v2 (id, title, directory, time_updated, parent_id, time_archived)", [["insert into session_v2 values ('ses_aaaa','船','D:/a',1000,null,null)"], ["insert into session_v2 values ('ses_bbbb','收起來的','D:/a',1000,null,5)"]]);
+  assert.deepEqual(await new OpencodeTalks(join(d, "oc.db")).list(), [{ id: "ses_aaaa", title: "船", cwd: "D:/a", last: "1970-01-01T00:00:01.000Z" }]);
+  assert.deepEqual(await new OpencodeTalks(join(d, "none.db")).list(), []);
+
+  mkdirSync(join(d, "db")); const id = "1798039640851_hjik2", dir = join(d, "sessions", id); mkdirSync(dir, { recursive: true });
+  fill(join(d, "db", "sessions.db"), "create table sessions (session_id, cwd, prompt, metadata_json, updated_at, is_subagent)", [["insert into sessions values (?,?,?,?,?,0)", id, "D:\\a", '<user_input mode="act">你好</user_input>', "{}", "2026-12-23T00:00:00.000Z"]]);
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify({ session_id: id })); writeFileSync(join(dir, `${id}.messages.json`), JSON.stringify({ sessionId: id, messages: ["船"] }));
+  const cline = new ClineTalks(d); assert.equal((await cline.list())[0].title, "你好");
+  const to = await cline.copy(id); assert.ok(await cline.has(to)); assert.match(to, /^\d+_[a-z0-9]{5}$/);
+  assert.deepEqual(JSON.parse(readFileSync(join(d, "sessions", to, `${to}.messages.json`), "utf8")), { sessionId: to, messages: ["船"] }); assert.equal(JSON.parse(readFileSync(join(dir, `${id}.json`), "utf8")).session_id, id);
+  writeFileSync(join(dir, `${id}.messages.json`), '{"half'); await assert.rejects(cline.copy(id)); assert.equal(readdirSync(join(d, "sessions")).length, 2, "no broken copy stays");
+  await assert.rejects(cline.copy("../../x"), /找不到/); assert.ok(existsSync(dir));
+});
+
+test("向 agy 要副本：給資料夾、收編號，出錯和沒回應都會說", async (t) => {
+  const d = temp(t), f = join(d, "fake.mjs");
+  writeFileSync(f, `import { createInterface } from "node:readline"; const how = process.argv[2]; if (how === "dies") process.exit(1);
+createInterface({ input: process.stdin }).on("line", (l) => { const m = JSON.parse(l); if (how === "silent") return; const say = (v) => console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, ...v }));
+  if (m.method === "initialize") { console.log("noise"); console.log(JSON.stringify({ method: "news" })); return say({ result: {} }); }
+  how === "error" ? say({ error: { code: 1, message: "nope" } }) : say({ result: { sessionId: ["copy", m.params.sessionId, m.params.cwd === ${JSON.stringify(d)}, ...(m.params.additionalDirectories ?? [])].join("|") } }); });`);
+  const go = (how, more) => forkSession({ run: [process.execPath, f, how], id: "x1", cwd: d, ...more });
+  assert.equal(await go("ok", { dirs: ["D:/b"] }), "copy|x1|true|D:/b"); assert.equal(await go("ok"), "copy|x1|true");
+  await assert.rejects(go("error"), /nope/); await assert.rejects(go("dies"), /結束/); await assert.rejects(go("silent", { waitMs: 300 }), /沒有回應/); await assert.rejects(forkSession({ run: [join(d, "none.exe")], id: "x", cwd: d }));
+});
+
+test("agy、opencode、cline 的啟動參數和副本", async (t) => {
+  const go = (k, v) => CLIS[k].argv({ run: [k], args: [], ...v });
+  assert.deepEqual(go("agy", { session: "c", dirs: ["D:/b"], share: "W", project: "p" }), ["agy", "--conversation", "c", "--project", "p", "--add-dir", "D:/b", "--add-dir", "W"]);
+  assert.deepEqual(go("agy", { session: "c" }), ["agy", "--conversation", "c"]);
+  const d = temp(t); CLIS.opencode.prepare({ model: "m", cwd: d, share: "W" }); assert.deepEqual(readdirSync(d), [], "nothing is written into a folder of the owner");
+  CLIS.opencode.prepare({ model: "m", cwd: d }); assert.deepEqual(readdirSync(d), ["opencode.json"]);
+  await assert.rejects(CLIS.opencode.copy({ id: "ses_a & calc" }), /格式不對/);
+
+  const x = await boot({ agy: () => {}, "agy-2": ({ write }) => write("", "好") }, { offline: ["agy-2"] }), own = x.config.CLIS.agy; let fails = true;
+  const talk = { id: A, title: "船", cwd: x.dir, dirs: [d, "D:/gone-for-good"], project: "p-1", last: "2026-01-01T00:00:00.000Z" };
+  const cli = x.config.CLIS.agy = { ...own, has: undefined, outside: { list: async () => [talk], find: async (id) => (id === A ? talk : null) }, copy: async () => { if (fails) throw new Error("壞了"); return "copy-of-a"; }, argv: (v) => ["go", "-m", v.model, v.from ?? "-", v.session, v.share, v.project, ...(v.dirs ?? [])] };
+  const p = await page(x.base); t.after(async () => { x.config.CLIS.agy = own; p.c.end(true); await x.app.close(); });
+  const attach = async () => (await fetch(`${x.base}/api/outside/attach`, { method: "POST", headers: { "x-chat-token": p.token }, body: JSON.stringify({ of: "agy", id: A, title: "甲板" }) })).json();
+  assert.match((await attach()).error, /做不出副本：壞了/); assert.equal(Object.keys(x.app.router.rooms).length, 0); assert.ok(!x.config.MEMBERS["agy-2"]);
+  fails = false; assert.equal((await attach()).name, "agy-2"); await until(() => x.herdr.argvs?.length); assert.ok(cli);
+  const v = x.herdr.argvs[0]; assert.deepEqual([v[4], v[5], v[7], v[8], v.length], ["-", "copy-of-a", "p-1", d, 9]);
 });
 
 test("把群聊以外的對話接進房間：是副本、先用還沒說話的分身、可以搬家和移出", async (t) => {
