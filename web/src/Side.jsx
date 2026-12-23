@@ -15,13 +15,14 @@ const colour = (id) => TILES[[...id].reduce((n, c) => (n * 31 + c.codePointAt(0)
 export const Tile = ({ room }) => <i className={`tile ${room.working.length ? "busy" : ""}`} style={{ background: colour(room.id) }}>{[...room.title][0].toUpperCase()}</i>;
 
 // What the "+" shows on the line of an agent: bring it in, take it out, open one more. The room is the one on the screen.
-function Change({ a, room, run, fail }) {
+function Change({ a, room, elsewhere, run, fail }) {
   const inside = room?.members.includes(a.name);
   if (room?.confidential && a.free) return <small className="change" title="免費模型不能進機密房間">不能進機密房間</small>;
   return <span className="change">
     {!a.online && !a.launching && <button type="button" className="small" onClick={() => run({ do: "member.start", names: [a.name], room: room?.id })}>叫起來</button>}
     {room && a.online && !inside && <button type="button" className="small" onClick={() => run({ do: "member.start", names: [a.name], room: room.id })}>加入</button>}
-    {inside && <button type="button" className="quiet" title={`讓 ${a.label} 離開「${room.title}」，它的終端不會關`} disabled={room.members.length < 2 || room.working.includes(a.name)} onClick={() => run({ do: "room.kick", room: room.id, name: a.name })}>移出</button>}
+    {room && a.online && !inside && elsewhere.length > 0 && <button type="button" className="quiet" title={`加入「${room.title}」，並離開${elsewhere.map((r) => `「${r.title}」`).join("")}`} disabled={Boolean(a.room)} onClick={() => run({ do: "member.move", name: a.name, room: room.id })}>搬來</button>}
+    {inside && <button type="button" className="quiet" title={`讓 ${a.label} 離開「${room.title}」，它的終端不會關`} disabled={room.working.includes(a.name)} onClick={() => run({ do: "room.kick", room: room.id, name: a.name })}>移出</button>}
     {!a.of && a.more && a.online && <button type="button" className="quiet" aria-label={`多開一位 ${a.label}`} title={`再開一個 ${a.label}${room ? `，加入「${room.title}」` : ""}。記憶分開，可以同時做不同的事`} onClick={() => run({ do: "member.add", of: a.name, room: room?.id })}>多開</button>}
     {a.of && !a.launching && <Remove a={a} fail={fail} />}
   </span>;
@@ -40,7 +41,7 @@ function Grip({ box, height, setHeight }) {
     onLostPointerCapture={() => document.body.classList.remove("dragging-y")} />;
 }
 
-function Agent({ a, room, changing, onSetup, onPast, fail }) {
+function Agent({ a, room, elsewhere, changing, onSetup, onPast, fail }) {
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
   const run = async (c) => { const r = await command(c); if (!r.ok) fail(r.error); };
@@ -51,9 +52,9 @@ function Agent({ a, room, changing, onSetup, onPast, fail }) {
   return (
     <li className={`${tone(a)} ${a.of ? "twin" : ""}`}>
       <div className="line">
-        <button type="button" className="row" title={[`${a.label}：${word}`, a.terminal, `最近一小時叫醒 ${a.wakesLastHour} 次`, "按一下調整模型和語氣"].filter(Boolean).join("\n")} aria-label={`${a.label}，${word}，調整`} onClick={() => onSetup(a.name)}>
+        <button type="button" className="row" title={[`${a.label}：${word}`, a.copy && `「${a.copy}」的副本`, a.terminal, `最近一小時叫醒 ${a.wakesLastHour} 次`, "按一下調整模型和語氣"].filter(Boolean).join("\n")} aria-label={`${a.label}，${word}，調整`} onClick={() => onSetup(a.name)}>
           <Face a={a} /><b>{a.label}</b><small>{word}{a.queued > 0 && `・排隊 ${a.queued}`}</small></button>
-        {changing && <Change a={a} room={room} run={run} fail={fail} />}
+        {changing && <Change a={a} room={room} elsewhere={elsewhere} run={run} fail={fail} />}
         {!changing && !a.online && !a.launching && <button type="button" className="small" onClick={() => run({ do: "member.start", names: [a.name] })}>叫起來</button>}
         {a.stuck && <button type="button" className="small" title="不再等這一輪，讓下一則送出" onClick={() => run({ do: "member.release", name: a.name })}>放行</button>}
         {!changing && (a.online || a.of) && !a.stuck && !a.launching && <button type="button" className="mini" aria-label={`${a.label} ${can}`} aria-expanded={sure} disabled={a.online && !free} title={a.online && !free ? `它做完這一輪才能${can}` : a.of ? can : "換新對話：從空白開始，比較省 token"} onClick={() => setSure(!sure)}><Icon name="message-square-plus" /></button>}
@@ -93,7 +94,7 @@ export default function Side({ open, setOpen, rooms, swept, current, unread, onR
         {changing && open && <div className="changing"><small>{room ? `調整「${room.title}」的成員` : "沒有開著的房間，只叫起來"}</small>
           {rest.length > 1 && <button type="button" className="quiet" title="一次開一位" onClick={() => run({ do: "member.start", names: rest.map((a) => a.name), room: room?.id })}>全部叫起來（{rest.length}）</button>}
           <button type="button" className="quiet" onClick={() => setChanging(false)}>完成</button></div>}
-        <ul className="crew">{agents.map((a) => <Agent key={a.name} a={a} room={room} changing={changing && open} onSetup={onSetup} onPast={onPast} fail={fail} />)}</ul>
+        <ul className="crew">{agents.map((a) => <Agent key={a.name} a={a} room={room} elsewhere={rooms.filter((r) => r.id !== current && r.members.includes(a.name))} changing={changing && open} onSetup={onSetup} onPast={onPast} fail={fail} />)}</ul>
       </section>
       <footer>
         <button type="button" className="row" aria-label="後台" title="後台：模型、語氣和底層提示詞" onClick={() => onSetup(null)}><Icon name="settings" /><b>後台</b></button>

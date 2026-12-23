@@ -1,15 +1,20 @@
 // "以前的對話": every conversation an agent had, and the buttons that bring one back: to its room, to another one, or to a new one.
 import React, { useEffect, useRef, useState } from "react";
 import Face from "./Face.jsx";
-import { bringBack, pastTalks } from "./files.js";
+import { bringBack, bringCopy, outsideTalks, pastTalks } from "./files.js";
 import { speaker } from "./twins.js";
 
 // ===== can be changed =====
 const INTRO = "接回後，那位代理會記得當時聊的內容，回到原本的房間繼續，也可以選別的房間。它現在那段會先收著，也能從這裡換回來。";
+const INTRO_COPY = "這裡是你在群聊以外跟代理聊過的對話（目前支援 Claude）。接進來的是副本，帶著同樣的記憶；原本那段不會動，兩邊之後各聊各的。";
+const PRIVATE = "它記得那段對話的全部內容，可能在房間裡說出來，房間裡的其他代理（包括免費模型）都看得到。";
+const BIG = 150000; // tokens: from here on the page says that a copy is expensive
 const EMPTY = "還沒有紀錄。代理在房間裡說過話之後，就會出現在這裡。";
 // ==========================
 
 const when = (ts) => new Date(ts).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+
+const wan = (n) => (n >= 10000 ? `${Math.round(n / 10000)} 萬 token` : `${n} token`);
 
 const NEW = "+"; // the choice "a new room"
 function Where({ e, rooms, free, busy, go, cancel }) {
@@ -19,20 +24,57 @@ function Where({ e, rooms, free, busy, go, cancel }) {
   const [to, setTo] = useState(list[0]?.id ?? NEW);
   const [title, setTitle] = useState("");
   const [secret, setSecret] = useState(false);
+  const inside = e.no ? rooms.filter((r) => !r.archived && r.id !== to && r.members.includes(e.agent)) : []; // it can leave those at the same time
+  const [leave, setLeave] = useState(Boolean(e.now)); // in one room at a time, unless the owner wants it in more
   const from = e.rooms.find((r) => r.confidential);
   const open = to === NEW ? !secret : !list.find((r) => r.id === to)?.confidential;
-  const submit = (ev) => { ev.preventDefault(); go(to === NEW ? { title, confidential: secret } : { room: to }); };
+  const submit = (ev) => { ev.preventDefault(); go({ ...(to === NEW ? { title, confidential: secret } : { room: to }), ...(leave && inside.length && { leave }) }); };
   return (
-    <form className="where" aria-label={`#${e.no} 要接到哪裡`} onSubmit={submit}>
+    <form className="where" aria-label={`${e.no ? `#${e.no}` : e.title ?? "這段"} 要接到哪裡`} onSubmit={submit}>
       <select value={to} aria-label="接到哪個房間" onChange={(ev) => setTo(ev.target.value)}>
         {list.map((r) => <option key={r.id} value={r.id}>{r.title}{r.archived ? "（已清掉，會開回來）" : ""}{r.confidential ? "（機密）" : ""}</option>)}
         <option value={NEW}>＋ 開新房間…</option></select>
       {to === NEW && <><input type="text" autoFocus value={title} maxLength={60} placeholder="新房間的名稱" aria-label="新房間的名稱" onChange={(ev) => setTitle(ev.target.value)} />
         {!free && <label><input type="checkbox" checked={secret} onChange={(ev) => setSecret(ev.target.checked)} />機密</label>}</>}
-      <button className="send" disabled={busy || (to === NEW && !title.trim())}>{busy ? "正在接…" : e.now ? "加入" : "接到這裡"}</button>
+      <button className="send" disabled={busy || (to === NEW && !title.trim())}>{busy ? "正在接…" : e.now ? (leave && inside.length ? "搬過去" : "加入") : e.no ? "接到這裡" : "接副本進來"}</button>
       <button type="button" className="quiet" disabled={busy} onClick={cancel}>取消</button>
+      {inside.length > 0 && <label className="wide"><input type="checkbox" checked={leave} onChange={(ev) => setLeave(ev.target.checked)} />同時離開{inside.map((r) => `「${r.title}」`).join("")}</label>}
+      {!e.no && <p className="wrong">{PRIVATE}{e.tokens > BIG && `這段很長（約 ${wan(e.tokens)}），第一次回答要整段重讀，會用掉不少額度。`}</p>}
       {from && open && <p className="wrong">這段聊過機密房間「{from.title}」的內容。接到一般房間後，它可能會說出來，免費模型也看得到。</p>}
     </form>);
+}
+
+// Conversations from outside the chat, of the programs that can go on with a copy.
+function Outside({ rooms, agents, close }) {
+  const [all, setAll] = useState(null);
+  const [word, setWord] = useState("");
+  const [asking, setAsking] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  useEffect(() => { outsideTalks().then(setAll, (e) => { setAll([]); setNote(e.message); }); }, []);
+  const go = async (e, where) => {
+    setBusy(true); setNote("");
+    try { close((await bringCopy(e.of, e.id, where)).roomId); } catch (x) { setNote(`沒有接進來：${x.message}`); setBusy(false); }
+  };
+  const w = word.trim().toLowerCase();
+  const found = (all ?? []).filter((e) => !w || [e.title, e.folder, e.id].some((t) => t?.toLowerCase().includes(w)));
+  return <>
+    <p>{INTRO_COPY}</p>
+    <input type="search" value={word} placeholder="找標題或資料夾" aria-label="找群聊以外的對話" onChange={(e) => setWord(e.target.value)} />
+    {note && <p className="wrong" role="alert">{note}</p>}
+    <ul>
+      {found.map((e) => <li key={e.id} aria-label={e.title ?? "沒有標題"}>
+        <Face a={speaker(agents, e.of) ?? { name: e.of, online: false }} />
+        <div><header><b>{e.title ?? "沒有標題"}</b><small>{when(e.last)}</small></header>
+          <small title={e.folder}>{e.folder}{e.tokens ? `・約 ${wan(e.tokens)}` : ""}</small></div>
+        {e.active && <small className="here" title="剛剛還有人在用。副本只會有到現在為止的內容">使用中</small>}
+        {e.lost ? <small title="它原本的資料夾不在了">資料夾不在了</small>
+          : <button type="button" className="quiet" disabled={busy} aria-expanded={asking === e.id} onClick={() => setAsking(asking === e.id ? null : e.id)}>接副本…</button>}
+        {asking === e.id && <Where e={{ ...e, rooms: [] }} rooms={rooms} free={speaker(agents, e.of)?.free} busy={busy} go={(v) => go(e, v)} cancel={() => setAsking(null)} />}
+      </li>)}
+      {!all && <li className="none">正在找…</li>}
+      {all && !found.length && <li className="none">{all.length ? `沒有符合「${word}」的對話。` : "這台電腦上沒有找到其他對話。"}</li>}
+    </ul></>;
 }
 
 export default function Past({ start = "", agents, rooms, close }) {
@@ -42,6 +84,7 @@ export default function Past({ start = "", agents, rooms, close }) {
   const [busy, setBusy] = useState(null); // the number that is being brought back
   const [note, setNote] = useState("");
   const [asking, setAsking] = useState(null); // the number whose room is being chosen
+  const [outside, setOutside] = useState(false);
   const load = () => pastTalks().then(setAll, (e) => { setAll([]); setNote(e.message); });
   useEffect(() => { box.current.showModal(); load(); }, []);
   const go = async (e, where) => {
@@ -53,6 +96,8 @@ export default function Past({ start = "", agents, rooms, close }) {
   return (
     <dialog className="past" ref={box} aria-label="以前的對話" onCancel={(e) => { e.preventDefault(); close(); }}>
       <header><h2>以前的對話</h2><button type="button" onClick={() => close()}>關閉</button></header>
+      <nav aria-label="哪裡的對話"><button type="button" aria-pressed={!outside} onClick={() => setOutside(false)}>群聊裡的</button><button type="button" aria-pressed={outside} onClick={() => setOutside(true)}>群聊以外的</button></nav>
+      {outside ? <Outside rooms={rooms} agents={agents} close={close} /> : <>
       <p>{INTRO}</p>
       <input type="search" value={word} placeholder="找代理、房間或說過的話" aria-label="找以前的對話" onChange={(e) => setWord(e.target.value)} />
       {note && <p className="wrong" role="alert">{note}</p>}
@@ -69,6 +114,6 @@ export default function Past({ start = "", agents, rooms, close }) {
           {asking === e.no && <Where e={e} rooms={rooms} free={speaker(agents, e.agent)?.free} busy={busy !== null} go={(w) => go(e, w)} cancel={() => setAsking(null)} />}
         </li>)}
         {all && !found.length && <li className="none">{all.length ? `沒有符合「${word}」的對話。` : EMPTY}</li>}
-      </ul>
+      </ul></>}
     </dialog>);
 }

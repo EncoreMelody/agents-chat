@@ -4,6 +4,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { ClaudeTalks } from "./outside.mjs";
 
 const run = (cmd, args) => new Promise((ok, bad) => execFile(cmd, args, { windowsHide: true, timeout: 40000, maxBuffer: 32 << 20 }, (e, out) => (e ? bad(new Error(e.killed ? "等太久沒有回應" : e.message.split("\n")[0].slice(0, 200))) : ok(String(out)))));
 const inDb = async (path, sql, ...args) => { // read only: these files belong to the programs
@@ -20,6 +21,8 @@ const CLINE_LIST = "https://api.cline.bot/api/v1/ai/cline/recommended-models"; /
 
 // shows: finds the model on the screen (last match counts).   list: [{ group, id, name, note }]
 // argv: the command line.   session: the conversation to go on with, or null.
+// outside: the conversations it had without us, see outside.mjs. Then argv also knows from (go on with a copy of
+// that one, and call the copy "session") and share (a folder it needs besides the one it starts in).
 // has: is that conversation still on the disk? Only for programs that open an empty one instead of complaining.
 export const CLIS = {
   agy: {
@@ -33,8 +36,11 @@ export const CLIS = {
   claude: {
     shows: /((?:Opus|Sonnet|Haiku|Fable|Mythos)[ \t]+\d[\w.]*)/gm,
     list: async () => [["opus", "Opus", "能力強，額度用得快"], ["sonnet", "Sonnet", "平常夠用"], ["haiku", "Haiku", "最快最省"], ["fable", "Fable", "最強，額度用得最快"]].map(([id, name, note]) => ({ group: "永遠用該系列的最新版", id, name, note })),
-    argv: ({ run: r, args, model, session }) => [...r, ...(model ? ["--model", model] : []), ...(session ? ["--resume", session] : []), ...args],
+    argv: ({ run: r, args, model, session, from, share }) => [...r, ...(model ? ["--model", model] : []),
+      ...(from ? ["--resume", from, "--fork-session", "--session-id", session] : session ? ["--resume", session] : []), ...(share ? ["--add-dir", share] : []), ...args],
     session: label,
+    outside: new ClaudeTalks(),
+    has: async (id) => Boolean(await CLIS.claude.outside.find(id)),
   },
   codex: {
     shows: /^[ \t]*(\S[^·\n]*?)[ \t]+·[ \t]+[A-Z]:\\/gm,
@@ -113,12 +119,16 @@ export class Models {
     this.kept.set(key, v);
     return v;
   }
-  argv(name, { model, session = null, cwd }) {
+  argv(name, { model, session = null, cwd, from = null, share = null }) {
     const m = this.members[name];
     const cli = this.cli(name);
     if (!cli) return [...m.run, ...(m.args ?? [])];
     cli.prepare?.({ model, cwd });
-    return cli.argv({ run: m.run, args: m.args ?? [], model, session });
+    return cli.argv({ run: m.run, args: m.args ?? [], model, session, from, share });
+  }
+  // The folder a conversation belongs to, when its program knows. Null: the usual one.
+  async home(name, id) {
+    try { const cwd = id ? (await this.cli(name)?.outside?.find(id))?.cwd : null; return cwd && existsSync(cwd) ? cwd : null; } catch { return null; }
   }
   // false only when we are sure: a program that changed its storage must not lock everybody out
   async gone(name, id) {

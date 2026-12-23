@@ -128,7 +128,7 @@ try {
   await until(async () => room("斷線處理").getByRole("button", { name: "把 Codex 移出房間" }).isEnabled());
   await room("斷線處理").getByRole("button", { name: "把 Codex 移出房間" }).click();
   await room("斷線處理").getByText("Codex 離開房間").waitFor(); assert.equal(await room("斷線處理").locator(".member").count(), 1);
-  assert.equal(await room("斷線處理").getByRole("button", { name: /移出房間/ }).count(), 0, "the last one stays");
+  assert.equal(await room("斷線處理").getByRole("button", { name: /移出房間/ }).count(), 1, "the last one may go too");
   await page.evaluate(() => 0); await box("斷線處理").fill("@codex 回來"); await room("斷線處理").locator(".foot").getByText("會叫醒").waitFor(); await box("斷線處理").fill("");
   await side.locator(".places .row", { hasText: "斷線處理" }).click(); await side.getByRole("button", { name: "增加代理" }).click(); await side.locator(".crew > li", { hasText: "Codex" }).getByRole("button", { name: "加入" }).click();
   await room("斷線處理").getByRole("button", { name: "把 Codex 移出房間" }).waitFor(); await side.getByRole("button", { name: "增加代理" }).click();

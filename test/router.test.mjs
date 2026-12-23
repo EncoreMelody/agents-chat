@@ -166,5 +166,5 @@ test("移出房間：排隊和等「繼續」的點名都作廢；正在回這�
   assert.deepEqual(r.due(9999, all).wakes.map((w) => w.agent), ["codex"]);
   assert.throws(() => r.kick("r1", "codex"), /做完才能移出/);
   r.release("codex"); for (const m of r.room("r1").members.slice(1)) r.kick("r1", m);
-  assert.throws(() => r.kick("r1", r.room("r1").members[0]), /至少要留一位/);
+  r.kick("r1", r.room("r1").members[0]); assert.deepEqual(r.room("r1").members, []); // also the last one
 });

@@ -23,7 +23,9 @@ export const models = () => api("/api/models").then((v) => v.models);
 export const modelList = (name, again) => json("/api/models/list", { name, again });
 export const setModel = (v) => json("/api/models/set", v);
 export const pastTalks = () => api("/api/sessions").then((v) => v.sessions);
-export const bringBack = (no, where = {}) => json("/api/sessions/resume", { no, ...where }); // where: {} its own room, { room }, or { title, confidential } for a new one
+export const bringBack = (no, where = {}) => json("/api/sessions/resume", { no, ...where }); // where: {} its own room, { room }, or { title, confidential } for a new one; leave: out of the other rooms
+export const outsideTalks = () => api("/api/outside").then((v) => v.talks);
+export const bringCopy = (of, id, where) => json("/api/outside/attach", { of, id, ...where });
 export const renew = (name) => json("/api/renew", { name });
 export const reveal = (path, how) => json("/api/reveal", { path, how });
 

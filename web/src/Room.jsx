@@ -106,7 +106,7 @@ export default function Room({ onRename, room, messages, agents, tasks, fail, li
         <button type="button" className="quiet" aria-pressed={room.paused} onClick={() => run({ do: "room.pause", room: room.id, paused: !room.paused })}>{room.paused ? "繼續房間" : "暫停"}</button>
         <button type="button" className="quiet broom" aria-label="清掉這個房間" disabled={working.length > 0} title={working.length ? "還有代理在做事，做完才能清" : "清掉這個房間。對話會保留，可以從左邊「清掉的房間」開回來"} onClick={() => run({ do: "room.archive", room: room.id, archived: true })}><Icon name="brush-cleaning" /></button>
         <p>{room.confidential && <span className="tag">機密</span>}{room.members.map((n) => { const a = agents.find((x) => x.name === n), label = a?.label ?? n; const busy = room.working.includes(n);
-          return <span className="member" key={n} style={{ color: a?.color }}>{label}{room.members.length > 1 && <button type="button" aria-label={`把 ${label} 移出房間`} disabled={busy} title={busy ? "它正在回這個房間的訊息，做完才能移出" : `把 ${label} 移出房間。之後再 @ 它就會自動回來`} onClick={() => run({ do: "room.kick", room: room.id, name: n })}>×</button>}</span>; })}</p>
+          return <span className="member" key={n} style={{ color: a?.color }} title={a?.copy ? `「${a.copy}」的副本` : undefined}>{label}{<button type="button" aria-label={`把 ${label} 移出房間`} disabled={busy} title={busy ? "它正在回這個房間的訊息，做完才能移出" : `把 ${label} 移出房間。之後再 @ 它就會自動回來`} onClick={() => run({ do: "room.kick", room: room.id, name: n })}>×</button>}</span>; })}</p>
       </header>
       {shelf && files.length > 0 && <div className="shelf"><FileCards files={files} list agents={agents} /></div>}
       {room.paused && <div className="banner">已暫停：訊息照收，不會叫醒任何人</div>}

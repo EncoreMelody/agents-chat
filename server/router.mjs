@@ -39,9 +39,14 @@ export class Router {
   setMembers(id, members) {
     const room = this.room(id);
     room.members = this.checkMembers(members, room.confidential);
-    this.queue = this.queue.filter((q) => q.room !== id || room.members.includes(q.agent));
-    for (const t of Object.values(this.threads)) if (t.room === id) t.held = t.held.filter((h) => room.members.includes(h.agent)); // "繼續" must not wake one who left
+    this.drop(id);
     return room;
+  }
+  // What waits for somebody who is not in the room any more.
+  drop(id) {
+    const { members } = this.room(id);
+    this.queue = this.queue.filter((q) => q.room !== id || members.includes(q.agent));
+    for (const t of Object.values(this.threads)) if (t.room === id) t.held = t.held.filter((h) => members.includes(h.agent)); // "繼續" must not wake one who left
   }
 
   checkMembers(members, confidential) {
@@ -58,9 +63,10 @@ export class Router {
   kick(id, name) {
     const room = this.room(id);
     if (!room.members.includes(name)) throw new Error("它不在這個房間");
-    if (room.members.length < 2) throw new Error("房間至少要留一位成員");
     if (this.busy[name]?.room === id) throw new Error("它正在回這個房間的訊息，做完才能移出");
-    return this.setMembers(id, room.members.filter((m) => m !== name));
+    room.members = room.members.filter((m) => m !== name); // the last one may go too: naming somebody lets them in again
+    this.drop(id);
+    return room;
   }
 
   // A second session was closed for good. A room that had only this one gets the first one instead.

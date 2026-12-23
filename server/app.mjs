@@ -1,7 +1,7 @@
 // The bridge: MQTT broker + web page + rules, wired to Herdr on one side and the dashboard on the other.
 import http from "node:http";
 import net from "node:net";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { openSync, readSync, closeSync, mkdirSync, writeFileSync, existsSync, readFileSync, statSync, readdirSync } from "node:fs";
 import { join, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,6 +59,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   const saved = store.loadState();
   // Before the router: it drops everybody it does not know from the rooms.
   for (const [n, of] of Object.entries(saved.twins ?? {})) if (Object.hasOwn(MEMBERS, of) && !Object.hasOwn(MEMBERS, n)) addTwin(MEMBERS, names, of, n);
+  const forks = saved.forks ?? {}; // agent -> { from, id, cwd, title, told }: it is in a copy of a conversation from outside the chat
   const mixed = saved.mixed ?? {}; // agent -> true: a second session of it was opened once, see Models.session
   const prompts = new Prompts({ path: join(DATA_DIR, "prompts.json"), root: ROOT, lengths: LENGTHS });
   const personas = new Personas({ path: join(DATA_DIR, "personas.json"), names, lengths: Object.keys(LENGTHS), start: START_LENGTH, say: (l) => prompts.text(`length-${l}`), parent: (n) => MEMBERS[n]?.of });
@@ -132,7 +133,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     return {
       name: n, of: MEMBERS[n].of ?? null, more: canAdd(n), title: personas.get(n).title, label: MEMBERS[n].label, color: MEMBERS[n].color, icon: MEMBERS[n].icon ?? "agent", free: MEMBERS[n].free,
       online: Boolean(t), terminal: t ? `${t.name}（${t.address}）` : null, state: t?.state ?? "offline", kind: t?.kind ?? null,
-      room: b?.room ?? null, stuck: Boolean(b && t && now - b.at > LIMITS.noStartMs && t.state !== "working"), queued: router.queued(n), launching: launching.get(n) ?? (switching.has(n) ? "starting" : null), launchError: launchError[n] ?? null, attention: Boolean(attention[n]) || silent(n), silent: silent(n) && !attention[n],
+      room: b?.room ?? null, stuck: Boolean(b && t && now - b.at > LIMITS.noStartMs && t.state !== "working"), queued: router.queued(n), launching: launching.get(n) ?? (switching.has(n) ? "starting" : null), launchError: launchError[n] ?? null, copy: forks[n]?.title ?? null, attention: Boolean(attention[n]) || silent(n), silent: silent(n) && !attention[n],
       wakesLastHour: (wakeLog[n] ?? []).filter((x) => now - x < 3600_000).length,
     };
   };
@@ -163,7 +164,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (!dirty) return;
     // A failed save must not stop the bridge: it stays "dirty", so the next tick tries again.
     try {
-      store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, on, lost, mixed, twins: savedTwins(MEMBERS), pending: pending() });
+      store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, on, lost, forks, mixed, twins: savedTwins(MEMBERS), pending: pending() });
       dirty = false;
       if (saveFailed) log("state.json: saved again");
       saveFailed = false;
@@ -196,7 +197,8 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   async function idOf(n) {
     if (models.cli(n)?.named) return talks[n] ?? SESSION;
     const info = await herdr.info(n).catch(() => null);
-    return (info && await models.session(n, info, alone(n))) ?? on[n] ?? null;
+    const id = (info && await models.session(n, info, alone(n))) ?? on[n] ?? null;
+    return forks[n] && id === forks[n].from ? forks[n].id : id; // never the original: that one belongs to somebody else
   }
   async function remember(n, room, at) {
     try {
@@ -212,7 +214,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (unused[n] || !herdr.terminals[n]) return null;
     const session = await idOf(n);
     if (!session) return null;
-    return sessions.of(n, session)?.no ?? (models.cli(n)?.named ? null : remember(n, null, iso(Date.now()))); // a name we chose, never used
+    return sessions.of(n, session)?.no ?? (models.cli(n)?.named || await models.gone(n, session) ? null : remember(n, null, iso(Date.now()))); // a name we chose, or a copy, never used
   }
   const howBack = (no) => (no ? `要換回去，按左邊的「以前的對話」，選 #${no}` : "");
 
@@ -242,7 +244,13 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     return more.length ? `${n} (${more.join("; ")})` : n;
   };
   const byLabel = (word) => names.find((n) => MEMBERS[n].label.toLowerCase() === word) ?? word;
-  const wakeText = ({ name, news, ...v }) => prompts.fill("wake", { ...v, me: name, how: personas.how(name), rules: `${RULES}${news ? " (new or changed since you last read it: read it before you answer)" : ""}` });
+  const wakeText = ({ name, news, ...v }) => prompts.fill("wake", { ...v, me: name, how: personas.how(name) + isCopy(name), rules: `${RULES}${news ? " (new or changed since you last read it: read it before you answer)" : ""}` });
+
+  // A copy remembers unfinished work and would go on with it, next to the original.
+  const isCopy = (n) => (forks[n] && !forks[n].told ? `\n\nIMPORTANT, new situation: you are a COPY of the conversation "${forks[n].title}". The original goes on elsewhere, without you, and may still be working.
+- Do not continue its unfinished tasks, plans or background jobs, and do not change files for them. Only do what the owner asks for in this chat.
+- You keep its memory. Do not bring up private or confidential things from it by yourself: others in the room read your answers.
+- What you know about files may be old: look again before you rely on it.` : "");
 
   // What the agent reads. BOM on purpose: PowerShell 5.1 inside some agents misreads plain UTF-8.
   function writeInbox(wake, wakeId) {
@@ -296,6 +304,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       const edition = prompts.rulesMark();
       await herdr.send(wake.agent, prompts.fill("line", { inbox: path, reply, rules: RULES }), wakeId);
       rulesSeen[wake.agent] = edition;
+      if (forks[wake.agent]) forks[wake.agent].told = true;
       dirty = true;
       busy.sent = true;
       delete attention[wake.agent];
@@ -455,6 +464,9 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     router.setMembers(roomId, [...router.room(roomId).members, ...add]);
     notice(roomId, `主人讓 ${add.map((n) => MEMBERS[n]?.label ?? n).join("、")} 加入房間`);
   }
+  const others = (n, but) => Object.values(router.rooms).filter((r) => !r.archived && r.id !== but && r.members.includes(n));
+  function mayLeave(n, but) { if (router.busy[n] && router.busy[n].room !== but) throw new Error("它正在回別的房間的訊息，做完才能搬"); }
+  function leave(n, but) { for (const r of others(n, but)) { router.kick(r.id, n); notice(r.id, `${MEMBERS[n].label} 搬到「${router.room(but).title}」了。再 @ 它就會回來`); } }
   let starting = false;
   async function startNext() {
     if (starting) return;
@@ -469,18 +481,23 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       sync();
       for (let i = 1; ; i++) {
         try {
-          const cwd = MEMBERS[n].cwd ?? WORKSPACE;
           const again = resume[n] ?? null;
           const session = again ?? (models.cli(n)?.named ? talks[n] : null) ?? null;
-          await herdr.launch(n, models.argv(n, { model: modelOf(n), session, cwd }), cwd);
+          // A copy is made by its program when it starts; it is on the disk only after its first answer.
+          const copy = session && forks[n]?.id === session && await models.gone(n, session) ? forks[n] : null;
+          const home = copy?.cwd ?? (session ? await models.home(n, session) : null); // it knows the files of that folder
+          const cwd = home ?? MEMBERS[n].cwd ?? WORKSPACE;
+          const share = home && resolve(home).toLowerCase() !== resolve(WORKSPACE).toLowerCase() ? slash(WORKSPACE) : null;
+          if (copy && await models.gone(n, copy.from)) throw new Error("原本那段對話的存檔不在了，做不出副本");
+          await herdr.launch(n, models.argv(n, { model: modelOf(n), session, cwd, from: copy?.from, share }), cwd);
           delete resume[n];
           if (session) on[n] = session; else delete on[n];
-          if (!session && !models.cli(n)?.named) { delete lost[n]; fresh[n] = iso(Date.now()); unused[n] = true; delete rulesSeen[n]; dirty = true; }
+          if (!session && !models.cli(n)?.named) { delete lost[n]; delete forks[n]; fresh[n] = iso(Date.now()); unused[n] = true; delete rulesSeen[n]; dirty = true; }
           await new Promise((r) => setTimeout(r, LAUNCH.checkMs));
           await herdr.refresh?.();
           if (closed) break;
           if (herdr.terminals[n]) { if (back[n]) welcome(n, back[n]); if (models.asks(n, await herdr.read(n))) attention[n] = { until: 0 }; break; }
-          if (back[n]) throw new Error(`對話 #${back[n].no} 接不回來：程式開起來就結束了。沒有幫你換成新對話`);
+          if (back[n]) throw new Error(`${back[n].no ? `對話 #${back[n].no} 接不回來` : `「${back[n].title}」的副本開不起來`}：程式開起來就結束了。沒有幫你換成新對話`);
           if (again) {
             log(`${n}: could not go on with ${again}, starting a new conversation`);
             tell(n, `${MEMBERS[n].label} 接不回原本的對話，換成新的一段，之前聊的它不記得了。${howBack(sessions.of(n, again)?.no).replace("換回去", "再試一次")}`);
@@ -552,6 +569,15 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     },
     "room.members"(c) { router.setMembers(c.room, list(c.members)); },
     "room.kick"(c) { router.kick(c.room, c.name); notice(c.room, `主人讓 ${MEMBERS[c.name].label} 離開房間`); },
+    // To another room: into that one, out of all the others that are open.
+    "member.move"(c) {
+      const n = member(c.name), room = router.room(text(c.room, "房間"));
+      router.checkMembers([n], room.confidential);
+      mayLeave(n, room.id);
+      if (!herdr.terminals[n]) commands["member.start"]({ names: [n], room: room.id });
+      else if (!room.members.includes(n)) join_(room.id, [n]);
+      leave(n, room.id);
+    },
     "room.rename"(c) { const room = router.room(c.room); room.title = text(c.title, "房間名稱", 60).replace(/\s+/g, " "); },
     "room.pause"(c) { router.pause(text(c.room, "房間"), c.paused); },
     "room.archive"(c) { router.archive(text(c.room, "房間"), c.archived); },
@@ -610,7 +636,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     try { no = await aside(n); await herdr.close(n); } finally { switching.delete(n); }
     for (const r of Object.values(router.rooms)) if (!r.archived && r.members.includes(n)) notice(r.id, `主人收掉了 ${label}。${waiting ? `它沒回報狀態，還在等它的 ${waiting} 則訊息一起取消。` : ""}${howBack(no).replace("換回去", "接回這段對話")}`);
     router.forget(n, of);
-    for (const o of [resume, fresh, blank, unused, talks, on, lost, rulesSeen, attention, hold, launchError, wakeLog]) delete o[n];
+    for (const o of [resume, fresh, blank, unused, talks, on, lost, forks, rulesSeen, attention, hold, launchError, wakeLog]) delete o[n];
     personas.forget(n);
     names.splice(names.indexOf(n), 1);
     delete MEMBERS[n];
@@ -769,7 +795,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
 
   // ---- back to an older conversation: the opposite of "new conversation" ----
   const day = (ts) => new Date(ts).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
-  const welcome = (n, e) => { if (e.where) notice(e.where, `${MEMBERS[n].label} 接回了對話 #${e.no}，它記得 ${day(e.last)} 以前聊的。之後的訊息，下次點名時會一起給它`); };
+  const welcome = (n, e) => { if (e.where) notice(e.where, e.hello ?? `${MEMBERS[n].label} 接回了對話 #${e.no}，它記得 ${day(e.last)} 以前聊的。之後的訊息，下次點名時會一起給它`); };
   api["/api/sessions"] = async () => ({
     sessions: await Promise.all(described(sessions, router.rooms, (id) => store.messages(id)).map(async (e) => {
       const now = Boolean(MEMBERS[e.agent] && herdr.terminals[e.agent] && !unused[e.agent] && (await idOf(e.agent)) === e.session);
@@ -779,6 +805,78 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       };
     })),
   });
+  // Forgets what we know about the conversation an agent is in. Gives back how to undo that.
+  function blankSheet(n) {
+    const all = [resume, fresh, blank, unused, talks, lost, forks, rulesSeen];
+    const before = all.map((o) => o[n]);
+    for (const o of all) delete o[n];
+    return () => { delete back[n]; all.forEach((o, i) => { if (before[i] === undefined) delete o[n]; else o[n] = before[i]; }); };
+  }
+  // Where a conversation goes: want.room (an id), want.title (a new room, want.confidential or not), or "own".
+  // want.leave: out of all other rooms. enter(): only once nothing can go wrong any more, a failure must not leave an empty room behind.
+  function destination(want, of, n, own = null) {
+    const title = want.title == null ? null : text(want.title, "房間名稱", 60).replace(/\s+/g, " ");
+    if (title && want.room) throw new Error("房間只能選一間");
+    let room = title ? null : want.room ? router.room(text(want.room, "房間")) : own;
+    if (room || title) router.checkMembers([of], room ? room.confidential : Boolean(want.confidential));
+    if (want.leave) mayLeave(n, room?.id);
+    return {
+      id: room?.id,
+      place: () => ({ room: room?.title ?? null, roomId: room?.id ?? null }),
+      enter() {
+        if (title) {
+          room = router.createRoom({ id: id("r"), title, members: [n], confidential: Boolean(want.confidential), now: Date.now() });
+          if (back[n]) back[n].where = room.id;
+          dirty = true;
+        }
+        if (!room) return;
+        if (room.archived) router.archive(room.id, false);
+        if (!room.members.includes(n)) join_(room.id, [n]);
+        if (want.leave) leave(n, room.id);
+      },
+    };
+  }
+
+  // ---- conversations from outside the chat: a copy of one comes in, the original stays as it is ----
+  const bases = () => names.filter((n) => !MEMBERS[n].of && models.cli(n)?.outside);
+  const ACTIVE_MS = 3 * 60000; // written to just now: somebody is working in it
+  api["/api/outside"] = async () => {
+    const known = new Set([...sessions.list().map((e) => e.session), ...Object.values(forks).map((f) => f.id)]);
+    const all = await Promise.all(bases().map(async (of) => (await models.cli(of).outside.list()).filter((e) => !known.has(e.id))
+      .map((e) => ({ of, id: e.id, title: e.title, folder: e.cwd, last: e.last, tokens: e.tokens, active: Date.now() - Date.parse(e.last) < ACTIVE_MS, lost: !existsSync(e.cwd) }))));
+    return { talks: all.flat().sort((a, b) => b.last.localeCompare(a.last)) };
+  };
+  api["/api/outside/attach"] = async (q, req) => {
+    const want = await body(req);
+    const of = member(want.of);
+    if (!bases().includes(of)) throw new Error("這位代理還不能接群聊以外的對話");
+    const e = await models.cli(of).outside.find(want.id);
+    if (!e?.cwd) throw new Error("找不到這段對話的存檔");
+    if (!existsSync(e.cwd)) throw new Error(`它原本的資料夾不在了：${e.cwd}`);
+    if (!want.room && !want.title) throw new Error("要選一個房間");
+    // A second session that has not said a word yet is taken before another one is opened: that costs no memory.
+    const spare = family(MEMBERS, of).find((n) => MEMBERS[n].of && unused[n] && herdr.terminals[n] && !launching.has(n) && !switching.has(n) && !router.busy[n] && !router.queued(n)
+      && ["idle", "done"].includes(herdr.terminals[n].state) && !Object.values(tasks).some((t) => t.to === n && t.state === "open"));
+    if (!spare && !canAdd(of)) throw new Error(`${MEMBERS[of].label} 已經有 ${MAX_SAME} 個，而且都聊過了。先收掉一個再接`);
+    const n = spare ?? nextName(MEMBERS, of);
+    const to = destination({ ...want, leave: Boolean(spare) }, of, n);
+    if (!spare) makeTwin(of, n);
+    const title = (e.title ?? "沒有標題").replace(/[\s"]+/g, " ").slice(0, 80);
+    const change = () => {
+      const undo = blankSheet(n);
+      const copy = randomUUID();
+      forks[n] = { from: e.id, id: copy, cwd: e.cwd, title };
+      resume[n] = copy;
+      fresh[n] = iso(Date.now());
+      back[n] = { title, where: to.id, hello: `${MEMBERS[n].label} 帶著「${title}」的記憶進來了。這是副本，原本那段不受影響，兩邊之後各聊各的。它在原本的資料夾工作：${e.cwd}` };
+      return undo;
+    };
+    if (spare) await reopen(n, false, change);
+    else { change(); delete launchError[n]; launching.set(n, "queued"); startNext(); dirty = true; }
+    log(`${n}: the owner brought in a copy of ${e.id}`);
+    to.enter();
+    return { name: n, label: MEMBERS[n].label, ...to.place() };
+  };
   api["/api/sessions/resume"] = async (q, req) => {
     // room: go on there instead of in its own room. title: in a new room of that name (confidential or not).
     const want = await body(req);
@@ -786,23 +884,10 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (!e) throw new Error("沒有這個編號的對話");
     const { agent: n, of, session } = e;
     if (!Object.hasOwn(MEMBERS, of)) throw new Error(`設定檔裡已經沒有 ${of} 了`);
-    const title = want.title == null ? null : text(want.title, "房間名稱", 60).replace(/\s+/g, " ");
-    if (title && want.room) throw new Error("房間只能選一間");
-    let room = title ? null : want.room ? router.room(text(want.room, "房間")) : e.rooms.map((r) => router.rooms[r]).find(Boolean) ?? null;
-    if (room || title) router.checkMembers([of], room ? room.confidential : Boolean(want.confidential));
+    const { enter, place, id: goal } = destination(want, of, n, e.rooms.map((r) => router.rooms[r]).find(Boolean) ?? null);
     const live = Object.hasOwn(MEMBERS, n) && herdr.terminals[n];
-    const enter = () => { // only once nothing can go wrong any more: a failure must not leave an empty room behind
-      if (title) {
-        room = router.createRoom({ id: id("r"), title, members: [n], confidential: Boolean(want.confidential), now: Date.now() });
-        if (back[n]) back[n].where = room.id;
-        dirty = true;
-      }
-      if (!room) return;
-      if (room.archived) router.archive(room.id, false);
-      if (!room.members.includes(n)) join_(room.id, [n]);
-    };
     const said = { name: n, label: MEMBERS[n]?.label ?? n, aside: null };
-    const done = (more) => { enter(); return { ...said, room: room?.title ?? null, roomId: room?.id ?? null, ...more }; };
+    const done = (more) => { enter(); return { ...said, ...place(), ...more }; };
     if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再接");
     if (live && !unused[n] && (await idOf(n)) === session) return done({ already: true });
     if (await models.gone(of, session)) throw new Error(`對話 #${e.no} 的存檔已經不在了，接不回來。房間裡的紀錄還在`);
@@ -818,14 +903,12 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     }
     const left = sessions.leftAt(n, session);
     const change = () => {
-      const all = [resume, fresh, blank, unused, talks, lost, rulesSeen];
-      const before = all.map((o) => o[n]);
-      for (const o of all) delete o[n];
+      const undo = blankSheet(n);
       if (models.cli(n)?.named) talks[n] = session; else resume[n] = session;
       fresh[n] = iso(Date.parse(e.first) - 1);
       if (left) lost[n] = { from: left, to: iso(Date.now()) };
-      back[n] = { ...e, where: room?.id };
-      return () => { delete back[n]; all.forEach((o, i) => { if (before[i] === undefined) delete o[n]; else o[n] = before[i]; }); };
+      back[n] = { ...e, where: goal };
+      return undo;
     };
     if (live) await reopen(n, false, change);
     else { change(); delete launchError[n]; launching.set(n, "queued"); startNext(); dirty = true; }
