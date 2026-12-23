@@ -10,6 +10,8 @@ import { WebSocketServer, createWebSocketStream } from "ws";
 import { Router, OWNER } from "./router.mjs";
 import pkg from "../package.json" with { type: "json" };
 import { Outbox } from "./outbox.mjs";
+import { SESSION } from "./relay.mjs";
+import { Sessions } from "./sessions.mjs";
 import { Store } from "./store.mjs";
 import { LIMIT, Personas } from "./persona.mjs";
 import { Prompts } from "./prompts.mjs";
@@ -69,6 +71,10 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   const blank = saved.blank ?? {}; // agent -> when the owner gave it a new conversation: it gets nothing older than this
   const unused = saved.unused ?? {}; // agent -> true: nothing was said yet in its new conversation, so there is nothing to go on with
   const talks = saved.talks ?? {}; // agent -> name of its conversation, for programs where we choose the name
+  const on = saved.on ?? {}; // agent -> the conversation it is in, as far as we know: some programs tell it only after an answer
+  const lost = saved.lost ?? {}; // agent -> { from, to }: it is back in an older conversation and was in another one in between
+  const back = {}; // agent -> the entry of sessions.jsonl the owner asked for, until its terminal is open
+  const sessions = new Sessions(join(DATA_DIR, "sessions.jsonl"));
   const router = new Router({ limits: LIMITS, members: MEMBERS, state: saved.router });
   const tasks = saved.tasks ?? {};
   const outbox = new Outbox(join(WORKSPACE, "outbox"), names, { settleMs: LIMITS.settleMs });
@@ -155,7 +161,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (!dirty) return;
     // A failed save must not stop the bridge: it stays "dirty", so the next tick tries again.
     try {
-      store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, mixed, twins: savedTwins(MEMBERS), pending: pending() });
+      store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, on, lost, mixed, twins: savedTwins(MEMBERS), pending: pending() });
       dirty = false;
       if (saveFailed) log("state.json: saved again");
       saveFailed = false;
@@ -179,10 +185,35 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     }
     store.append(msg);
     publish(`chat/rooms/${room}/messages`, msg);
+    if (Object.hasOwn(MEMBERS, from)) remember(from, room, msg.ts);
     dirty = true;
     for (const text of result.notices) notice(room, text, msg.thread_id);
     return msg;
   }
+  // ---- which conversation an agent is in, see sessions.mjs ----
+  async function idOf(n) {
+    if (models.cli(n)?.named) return talks[n] ?? SESSION;
+    const info = await herdr.info(n).catch(() => null);
+    return (info && await models.session(n, info, alone(n))) ?? on[n] ?? null;
+  }
+  async function remember(n, room, at) {
+    try {
+      const of = MEMBERS[n].of ?? n;
+      const session = await idOf(n);
+      if (!session) return null;
+      if (on[n] !== session) { on[n] = session; dirty = true; }
+      return sessions.note({ agent: n, of, session, room, at });
+    } catch (e) { log(`${n}: its conversation was not noted: ${e.message}`); return null; }
+  }
+  // Before its terminal closes: a conversation that never spoke in a room gets a number too. Gives the number.
+  async function aside(n) {
+    if (unused[n] || !herdr.terminals[n]) return null;
+    const session = await idOf(n);
+    if (!session) return null;
+    return sessions.of(n, session)?.no ?? (models.cli(n)?.named ? null : remember(n, null, iso(Date.now()))); // a name we chose, never used
+  }
+  const howBack = (no) => (no ? `要換回去，在終端機打 chatroom resume ${no}` : "");
+
   // What a message is about: files given with it, then files whose path it mentions.
   const INTERNAL = [join(WORKSPACE, "inbox"), join(WORKSPACE, "outbox"), join(WORKSPACE, "AGENT_RULES.md")].map((p) => slash(p).toLowerCase());
   function filesOf(body, given) {
@@ -216,7 +247,8 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const all = store.messages(wake.room);
     const asked = new Set(wake.msgIds);
     const born = fresh[wake.agent] ?? ""; // what it said before that, it no longer knows
-    const mine = all.findLastIndex((m) => m.from === wake.agent && m.ts > born);
+    const gap = lost[wake.agent];
+    const mine = all.findLastIndex((m) => m.from === wake.agent && m.ts > born && !(gap && m.ts >= gap.from && m.ts <= gap.to));
     const firstAsked = all.findIndex((m) => asked.has(m.msg_id));
     let from = Math.max(0, all.length - CONTEXT.maxMessages, Math.min(mine + 1, firstAsked < 0 ? all.length : firstAsked));
     const cut = blank[wake.agent];
@@ -440,12 +472,18 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
           const session = again ?? (models.cli(n)?.named ? talks[n] : null) ?? null;
           await herdr.launch(n, models.argv(n, { model: modelOf(n), session, cwd }), cwd);
           delete resume[n];
-          if (!session && !models.cli(n)?.named) { fresh[n] = iso(Date.now()); unused[n] = true; delete rulesSeen[n]; dirty = true; }
+          if (session) on[n] = session; else delete on[n];
+          if (!session && !models.cli(n)?.named) { delete lost[n]; fresh[n] = iso(Date.now()); unused[n] = true; delete rulesSeen[n]; dirty = true; }
           await new Promise((r) => setTimeout(r, LAUNCH.checkMs));
           await herdr.refresh?.();
           if (closed) break;
-          if (herdr.terminals[n]) { if (models.asks(n, await herdr.read(n))) attention[n] = { until: 0 }; break; }
-          if (again) { log(`${n}: could not go on with ${again}, starting a new conversation`); continue; }
+          if (herdr.terminals[n]) { if (back[n]) welcome(n, back[n]); if (models.asks(n, await herdr.read(n))) attention[n] = { until: 0 }; break; }
+          if (back[n]) throw new Error(`對話 #${back[n].no} 接不回來：程式開起來就結束了。沒有幫你換成新對話`);
+          if (again) {
+            log(`${n}: could not go on with ${again}, starting a new conversation`);
+            tell(n, `${MEMBERS[n].label} 接不回原本的對話，換成新的一段，之前聊的它不記得了。${howBack(sessions.of(n, again)?.no).replace("換回去", "再試一次")}`);
+            continue;
+          }
           throw new Error(`開起來馬上就結束了${modelOf(n) ? `，可能是模型「${modelOf(n)}」不能用，請到後台換一個` : ""}`);
         } catch (e) {
           if (e.tryLater && i < LAUNCH.tries && !closed) { await new Promise((r) => setTimeout(r, LAUNCH.retryMs)); continue; }
@@ -455,10 +493,13 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
         }
       }
       launching.delete(n);
+      delete back[n];
       sync();
     }
     starting = false;
   }
+  // In every open room where it has a part.
+  const tell = (n, body) => { for (const r of Object.values(router.rooms)) if (!r.archived && r.members.includes(n) && store.messages(r.id).length) notice(r.id, body); };
   const text = (v, what, max = MAX_TEXT) => {
     if (typeof v !== "string" || !v.trim()) throw new Error(`${what}不能空白`);
     if (v.length > max) throw new Error(`${what}太長（上限 ${max} 字）`);
@@ -534,6 +575,12 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       return { starting: start };
     },
   };
+  function makeTwin(of, n) {
+    addTwin(MEMBERS, names, of, n);
+    mixed[of] = true;
+    outbox.clear(n);
+    mkdirSync(join(WORKSPACE, "inbox", n), { recursive: true });
+  }
   // Another session of the same agent, so that two jobs can run at once.
   commands["member.add"] = (c) => {
     const of = MEMBERS[member(c.of)].of ?? c.of;
@@ -541,10 +588,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (!canAdd(of)) throw new Error(`${MEMBERS[of].label} 已經有 ${MAX_SAME} 個，不能再開（上限在 config.mjs 的 MAX_SAME）`);
     if (c.room) router.checkMembers([of], router.room(c.room).confidential); // before anything is made
     const n = nextName(MEMBERS, of);
-    addTwin(MEMBERS, names, of, n);
-    mixed[of] = true;
-    outbox.clear(n);
-    mkdirSync(join(WORKSPACE, "inbox", n), { recursive: true });
+    makeTwin(of, n);
     log(`${n}: the owner opened another session of ${of}`);
     return { name: n, ...commands["member.start"]({ names: [n], room: c.room }) };
   };
@@ -559,10 +603,11 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (job) throw new Error(`它還沒交卷：「${job.title}」。等它交卷，或先按「不追蹤了」`);
     if (router.queued(n)) throw new Error("還有訊息在等它，等它回完再收");
     switching.add(n);
-    try { await herdr.close(n); } finally { switching.delete(n); }
-    for (const r of Object.values(router.rooms)) if (!r.archived && r.members.includes(n)) notice(r.id, `主人收掉了 ${label}`);
+    let no;
+    try { no = await aside(n); await herdr.close(n); } finally { switching.delete(n); }
+    for (const r of Object.values(router.rooms)) if (!r.archived && r.members.includes(n)) notice(r.id, `主人收掉了 ${label}。${howBack(no).replace("換回去", "接回這段對話")}`);
     router.forget(n, of);
-    for (const o of [resume, fresh, blank, unused, talks, rulesSeen, attention, hold, launchError, wakeLog]) delete o[n];
+    for (const o of [resume, fresh, blank, unused, talks, on, lost, rulesSeen, attention, hold, launchError, wakeLog]) delete o[n];
     personas.forget(n);
     names.splice(names.indexOf(n), 1);
     delete MEMBERS[n];
@@ -674,7 +719,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const before = personas.get(n).model;
     const change = () => { personas.setModel(n, model); return () => personas.setModel(n, before); };
     if (!herdr.terminals[n]) { change(); return { restarted: false }; }
-    const session = await reopen(n, keep, change);
+    const session = await reopen(n, keep && models.cli(n).keeps !== false, change);
     log(`${n}: the owner changed the model to ${model}${session ? `, going on with ${session}` : ""}`);
     return { restarted: true, kept: Boolean(session) };
   };
@@ -688,7 +733,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   async function reopen(n, keep, change) {
     switching.add(n);
     try {
-      const session = keep && !unused[n] ? await models.session(n, await herdr.info(n), alone(n)) : null;
+      const session = keep && !unused[n] && !models.cli(n)?.named ? await idOf(n) : null;
       if (session) resume[n] = session; else delete resume[n];
       const undo = change();
       sync();
@@ -706,6 +751,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     mayReopen(n);
     if (!herdr.terminals[n]) throw new Error("它不在場，先叫起來");
     const at = iso(Date.now());
+    const no = await aside(n);
     await reopen(n, false, () => {
       const before = [blank[n], talks[n]];
       blank[n] = at;
@@ -714,8 +760,56 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     });
     delete rulesSeen[n];
     log(`${n}: the owner gave it a new conversation`);
-    for (const r of Object.values(router.rooms)) if (!r.archived && r.members.includes(n) && store.messages(r.id).length) notice(r.id, `${MEMBERS[n].label} 換了新對話，上面的內容它不記得了。要它看哪一則，就對那則按「回覆」`);
+    tell(n, `${MEMBERS[n].label} 換了新對話，上面的內容它不記得了。要它看哪一則，就對那則按「回覆」。${howBack(no)}`);
     return {};
+  };
+
+  // ---- back to an older conversation: the opposite of "new conversation" ----
+  const day = (ts) => new Date(ts).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  const welcome = (n, e) => { if (e.where) notice(e.where, `${MEMBERS[n].label} 接回了對話 #${e.no}，它記得 ${day(e.last)} 以前聊的。之後的訊息，下次點名時會一起給它`); };
+  api["/api/sessions/resume"] = async (q, req) => {
+    const e = sessions.find((await body(req)).no);
+    if (!e) throw new Error("沒有這個編號，用 chatroom sessions 看有哪些");
+    const { agent: n, of, session } = e;
+    if (!Object.hasOwn(MEMBERS, of)) throw new Error(`設定檔裡已經沒有 ${of} 了`);
+    const room = e.rooms.map((r) => router.rooms[r]).find(Boolean) ?? null;
+    if (room) router.checkMembers([of], room.confidential);
+    const live = Object.hasOwn(MEMBERS, n) && herdr.terminals[n];
+    const enter = () => {
+      if (!room) return;
+      if (room.archived) router.archive(room.id, false);
+      if (!room.members.includes(n)) join_(room.id, [n]);
+    };
+    const said = { name: n, label: MEMBERS[n]?.label ?? n, room: room?.title ?? null, aside: null };
+    if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再接");
+    if (live && !unused[n] && (await idOf(n)) === session) { enter(); return { ...said, already: true }; }
+    if (await models.gone(of, session)) throw new Error(`對話 #${e.no} 的存檔已經不在了，接不回來。房間裡的紀錄還在`);
+    if (live) {
+      mayReopen(n);
+      const job = Object.values(tasks).find((t) => t.to === n && t.state === "open");
+      if (job) throw new Error(`它還沒交卷：「${job.title}」。等它交卷，或先按「不追蹤了」`);
+      said.aside = await aside(n);
+    } else if (!Object.hasOwn(MEMBERS, n)) {
+      if (!canAdd(of)) throw new Error(`${MEMBERS[of].label} 已經有 ${MAX_SAME} 個，先收掉一個再接`);
+      makeTwin(of, n);
+      said.label = MEMBERS[n].label;
+    }
+    const left = sessions.leftAt(n, session);
+    const change = () => {
+      const all = [resume, fresh, blank, unused, talks, lost, rulesSeen];
+      const before = all.map((o) => o[n]);
+      for (const o of all) delete o[n];
+      if (models.cli(n)?.named) talks[n] = session; else resume[n] = session;
+      fresh[n] = iso(Date.parse(e.first) - 1);
+      if (left) lost[n] = { from: left, to: iso(Date.now()) };
+      back[n] = { ...e, where: room?.id };
+      return () => { delete back[n]; all.forEach((o, i) => { if (before[i] === undefined) delete o[n]; else o[n] = before[i]; }); };
+    };
+    if (live) await reopen(n, false, change);
+    else { change(); delete launchError[n]; launching.set(n, "queued"); startNext(); dirty = true; }
+    enter();
+    log(`${n}: the owner brought back conversation #${e.no} (${session})`);
+    return said;
   };
 
   // ---- the owner answers a terminal from the page ----
@@ -816,10 +910,19 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   for (const n of names) {
     const left = herdr.revived?.[n];
     if (!left || ["working", "blocked"].includes(left.state)) continue;
-    const session = unused[n] ? null : await herdr.info(n).then((i) => models.session(n, i, alone(n)), () => null);
+    const session = unused[n] || models.cli(n)?.named ? null : (await idOf(n)) ?? sessions.latest(n)?.session ?? null;
     if (session) resume[n] = session;
     launching.set(n, "queued");
     log(`${n}: back after a reboot${session ? `, going on with ${session}` : ""}`);
+  }
+  // Conversations from before there was a list, as far as the rooms still tell.
+  for (const n of names) {
+    const t = herdr.terminals[n];
+    if (!t || unused[n] || sessions.latest(n)) continue;
+    for (const r of Object.keys(router.rooms)) {
+      const said = store.messages(r).findLast((m) => m.from === n);
+      if (said && said.ts > (fresh[n] ?? iso(t.created))) await remember(n, r, said.ts);
+    }
   }
   for (const n of saved.pending ?? []) if (Object.hasOwn(MEMBERS, n) && !herdr.terminals[n]) launching.set(n, "queued");
   if (launching.size) startNext();
@@ -827,7 +930,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   const timer = setInterval(tick, tickMs);
 
   return {
-    router, store, tasks, token, commands, files, converter,
+    router, store, sessions, tasks, token, commands, files, converter,
     port: server.address().port, mqttPort: tcp.address().port,
     async close() {
       closed = true;

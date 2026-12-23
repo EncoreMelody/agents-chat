@@ -1,24 +1,31 @@
 // Which model each agent runs on: what its terminal shows, what its program offers, how to start it with another one.
 // Vendors rename models all the time, so nothing here is a list of models: the programs are asked.
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 const run = (cmd, args) => new Promise((ok, bad) => execFile(cmd, args, { windowsHide: true, timeout: 40000, maxBuffer: 32 << 20 }, (e, out) => (e ? bad(new Error(e.killed ? "等太久沒有回應" : e.message.split("\n")[0].slice(0, 200))) : ok(String(out)))));
+const inDb = async (path, sql, ...args) => { // read only: these files belong to the programs
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path, { readOnly: true });
+  try { return db.prepare(sql).all(...args); } finally { db.close(); }
+};
 const shim = (...a) => run("cmd.exe", ["/d", "/c", ...a]); // programs installed by npm are .cmd files; only fixed words go in here
 const label = (info) => info?.labels?.["resume.session"] ?? null;
 const CLINE_LIST = "https://api.cline.bot/api/v1/ai/cline/recommended-models"; // public, no account needed
 
 // shows: finds the model on the screen (last match counts).   list: [{ group, id, name, note }]
 // argv: the command line.   session: the conversation to go on with, or null.
+// has: is that conversation still on the disk? Only for programs that open an empty one instead of complaining.
 export const CLIS = {
   agy: {
     shows: /·[ \t]+((?:Gemini|Claude|Orchestrator|GPT)[^·\n]*(?:·[ \t]*\w+)?)[ \t]*$/gm,
     list: async () => (await run(process.env.LOCALAPPDATA + "/agy/bin/agy.exe", ["models"])).split(/\r?\n/).map((l) => l.split("\t")).filter((p) => p.length > 1 && /^[a-z]/.test(p[0]))
       .map(([id, name]) => ({ group: /^claude/.test(id) ? "Claude（額度少，省著用）" : "Gemini", id: id.trim(), name: name.trim() })),
     argv: ({ run: r, args, model, session }) => [...r, ...(model ? ["--model", model] : []), ...(session ? ["--conversation", session] : []), ...args],
-    session: label,
+    session: label, // after a restart it is not there before the first answer
+    has: (id) => readdirSync(join(homedir(), ".gemini", "antigravity-cli", "conversations")).some((f) => f.startsWith(`${id}.`)),
   },
   claude: {
     shows: /((?:Opus|Sonnet|Haiku|Fable|Mythos)[ \t]+\d[\w.]*)/gm,
@@ -44,13 +51,10 @@ export const CLIS = {
     argv: ({ run: r, args, model, session }) => [...r, ...args, ...(model ? ["-m", model] : []), ...(session ? ["--id", session] : [])],
     // cline keeps its conversations in a small database; ours is the one started in this terminal's folder after it opened
     session: async (info) => {
-      const { DatabaseSync } = await import("node:sqlite");
-      const db = new DatabaseSync(join(homedir(), ".cline", "data", "db", "sessions.db"), { readOnly: true });
-      try {
-        const l = db.prepare("select session_id from sessions where interactive = 1 and replace(lower(cwd), '\\', '/') = ? and started_at >= ? order by started_at limit 2")
-          .all(info.cwd.replaceAll("\\", "/").toLowerCase(), new Date(info.created_ms).toISOString());
-        return l.length === 1 ? l[0].session_id : null; // two: one may belong to a second cline in this folder, so do not guess
-      } finally { db.close(); }
+      const l = await inDb(join(homedir(), ".cline", "data", "db", "sessions.db"),
+        "select session_id from sessions where interactive = 1 and replace(lower(cwd), '\\', '/') = ? and started_at >= ? order by started_at limit 2",
+        info.cwd.replaceAll("\\", "/").toLowerCase(), new Date(info.created_ms).toISOString());
+      return l.length === 1 ? l[0].session_id : null; // two: one may belong to a second cline in this folder, so do not guess
     },
   },
   opencode: {
@@ -69,8 +73,9 @@ export const CLIS = {
       if (model) c.model = model; else delete c.model;
       writeFileSync(p, `${JSON.stringify(c, null, 2)}\n`);
     },
-    argv: ({ run: r, args }) => [...r, ...args],
-    session: () => null,
+    argv: ({ run: r, args, session }) => [...r, ...(session ? ["--session", session] : []), ...args],
+    session: label,
+    has: async (id) => (await inDb(join(homedir(), ".local", "share", "opencode", "opencode.db"), "select id from session_v2 where id = ?", id)).length > 0,
   },
   // An agent in a container: its model is set there, tools/relay.mjs only shows it. No list = no menu.
   // named: its conversation goes by a name we choose, so a restart goes on with it and a new name is a new conversation.
@@ -111,6 +116,10 @@ export class Models {
     if (!cli) return [...m.run, ...(m.args ?? [])];
     cli.prepare?.({ model, cwd });
     return cli.argv({ run: m.run, args: m.args ?? [], model, session });
+  }
+  // false only when we are sure: a program that changed its storage must not lock everybody out
+  async gone(name, id) {
+    try { return (await this.cli(name)?.has?.(id)) === false; } catch { return false; }
   }
   // alone: no second session of this agent was ever opened, so what lies in its folder is its own
   async session(name, info, alone = true) {

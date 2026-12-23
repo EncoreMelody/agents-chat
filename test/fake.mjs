@@ -62,6 +62,7 @@ const fakeCli = { shows: /model (\S+) \|/g, list: async () => [{ group: "免費"
   argv: ({ model, session }) => ["go", "-m", model, ...(session ? ["-s", session] : [])], session: (i) => i.session };
 const fakeClis = Object.fromEntries(["agy", "claude", "codex", "cline"].map((k) => [k, fakeCli]));
 fakeClis.cline = { ...fakeCli, asks: /◆/ };
+fakeClis.agy = { ...fakeCli, has: (id) => !id.startsWith("gone") };
 fakeClis.relay = { ...fakeCli, named: true, keeps: false, argv: ({ session }) => ["go", ...(session ? [session] : [])], session: () => null };
 fakeClis.opencode = { ...fakeCli, keeps: false, session: () => null };
 

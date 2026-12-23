@@ -40,10 +40,8 @@ try {
   assert.deepEqual(h.revived, {});
   await app.close();
 
-  hc("server", "stop");
-  await wait(1500);
-  hc("ls");
-  await wait(2500);
+  const reboot = async () => { hc("server", "stop"); await wait(1500); hc("ls"); await wait(2500); };
+  await reboot();
   assert.match(json("get", "chat-one").argv[0], /pwsh|powershell/, "Herdr did put a shell in the old terminal");
 
   h = await bridge();
@@ -53,6 +51,15 @@ try {
   assert.deepEqual(h.revived, {});
   assert.equal(h.terminals.three, undefined, "who was not here before stays away");
   assert.equal(json("ls").terminals.length, 2, "the empty shells are gone");
+
+  // Once more, before anybody spoke: like agy, the program has not told Herdr its conversation yet.
+  assert.equal(json("get", "chat-one").labels?.["resume.session"], undefined);
+  for (const n of ["one", "two"]) hc("keep", `chat-${n}`); // the Herdr window does this for the terminals it shows
+  await app.close();
+  await reboot();
+  h = await bridge();
+  await until(() => h.terminals.one?.state === "idle" && h.terminals.two?.state === "idle", 30000);
+  for (const n of ["one", "two"]) assert.deepEqual(json("get", `chat-${n}`).argv.slice(1), [agent, "--ours", "--resume", `talk-${n}`]);
   console.log("REBOOT OK");
 } catch (e) {
   console.error(e.message, "\n", logs.join("\n"), "\n", hc("ls", "--all"));
