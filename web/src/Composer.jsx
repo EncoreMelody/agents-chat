@@ -14,6 +14,7 @@ let serial = 0;
 export default function Composer({ room, agents, reply, clearReply, fail, limits, drop }) {
   const [files, setFiles] = useState([]); // { id, name, size, part, path?, error?, thumb? }
   const picker = useRef(null);
+  const [opened, setOpened] = useState(null);
   const [text, setText] = useState("");
   const [task, setTask] = useState(false);
   const [title, setTitle] = useState("");
@@ -59,11 +60,13 @@ export default function Composer({ room, agents, reply, clearReply, fail, limits
   };
 
   const called = (n) => { const a = agents.find((x) => x.name === n); return a ? nameOf(a) : n; };
-  const allowed = agents.filter((a) => !(room.confidential && a.free));
+  // Just opened from here, and the list of agents does not show it yet: its name has to count already, or a quick Enter reaches nobody.
+  const known = opened && !agents.some((a) => a.name === opened.name) ? [...agents, opened] : agents;
+  const allowed = known.filter((a) => !(room.confidential && a.free));
   const online = allowed.filter((a) => a.online);
   const mentions = findMentions(text, allowed);
   const targets = mentions.includes("all") ? [...new Set([...room.members, ...mentions.filter((m) => m !== "all")])] : mentions;
-  const absent = targets.map((n) => agents.find((a) => a.name === n)).filter((a) => a && !a.online);
+  const absent = targets.map((n) => known.find((a) => a.name === n)).filter((a) => a && !a.online);
   const asleep = absent.filter((a) => !a.launching).map((a) => a.name);
   const coming = absent.filter((a) => a.launching).map((a) => a.name);
   const stuck = jam(allowed, mentions.filter((m) => m !== "all")); // someone named is busy: offer another session
@@ -97,6 +100,7 @@ export default function Composer({ room, agents, reply, clearReply, fail, limits
       const r = await command({ do: "member.add", of: stuck.busy.name, room: room.id });
       if (!r.ok) return fail(r.error);
       to = r.name;
+      setOpened({ ...stuck.busy, name: to, of: stuck.busy.of ?? stuck.busy.name, label: `${agents.find((a) => a.name === stuck.busy.of)?.label ?? stuck.busy.label}${/-\d+$/.exec(to)?.[0] ?? ""}`, online: false, launching: "queued", room: null });
     }
     setText((t) => changeMention(t, stuck.busy, to));
     box.current.focus();
