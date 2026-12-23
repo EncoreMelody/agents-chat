@@ -4,6 +4,7 @@
 /workspace-codex/
 /_backup/
 /config.local.mjs
+/browser.local.txt
 *.key
 .env*
 
