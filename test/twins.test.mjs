@@ -163,6 +163,7 @@ test("對話編號：Agent Resume 或 Revive 的都認得，空的當作沒有",
   assert.equal(id({ "revive.session": "b" }), "b");
   assert.equal(id({ "resume.session": "", "revive.session": "b" }), "b");
   assert.equal(id({ "resume.session": "a" }), "a");
+  assert.equal(id({ "resume.session": "a", "revive.session": "" }), "a");
   assert.equal(id({ "resume.session": "a", "revive.session": "b" }), "b"); // "a" may be an old guess
   assert.equal(id({ "resume.session": "" }), null);
   assert.equal(id({}), null);
