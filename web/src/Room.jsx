@@ -6,6 +6,7 @@ import { FileCards } from "./FileCards.jsx";
 import { command } from "./bus.js";
 import { clock } from "./words.js";
 import { fold, sumUp } from "./fold.js";
+import { speaker } from "./twins.js";
 import Composer from "./Composer.jsx";
 import { Icon } from "./Face.jsx";
 
@@ -37,7 +38,7 @@ const NONE = [];
 const Message = React.memo(function Message({ m, agents, onReply, onSay }) {
   const parts = useMemo(() => splitCards(m.body), [m.body]);
   if (m.from === "system") return <li className="sys"><time>{clock(m.ts)}</time> {m.body}</li>;
-  const who = agents.find((a) => a.name === m.from);
+  const who = speaker(agents, m.from);
   return (
     <li className={`msg ${m.from === "owner" ? "mine" : ""} ${m.type}`} style={{ "--who": who?.color ?? "var(--ink)" }}>
       <header><b>{m.from === "owner" ? "主人" : who?.label ?? m.from}</b>{who?.title && <span className="role">{who.title}</span>}
@@ -52,7 +53,7 @@ const Message = React.memo(function Message({ m, agents, onReply, onSay }) {
 });
 
 function Answers({ list, agents }) {
-  const nameOf = (n) => agents.find((a) => a.name === n)?.label ?? n;
+  const nameOf = (n) => speaker(agents, n)?.label ?? n;
   return (
     <li className="sys"><details>
       <summary><time>{clock(list[0].ts)}</time> {sumUp(list, nameOf)}</summary>

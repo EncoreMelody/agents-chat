@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import mqtt from "mqtt";
 
-const state = { online: false, bridge: null, agents: {}, rooms: {}, messages: {}, tasks: [], order: [] };
+const state = { online: false, bridge: null, agents: {}, rooms: {}, messages: {}, tasks: [] };
 const listeners = new Set();
 let snap = { ...state };
 let queued = false;
@@ -32,10 +32,14 @@ function load(b) {
   state.bridge = b.bridge;
   state.tasks = b.tasks;
   state.agents = Object.fromEntries(b.agents.map((a) => [a.name, a]));
-  state.order = b.agents.map((a) => a.name);
   for (const { messages, ...room } of b.rooms) { state.rooms[room.id] = room; addMessages(room.id, messages); }
 }
 function onMessage(topic, payload) {
+  if (!payload.length && /^chat\/agents\/[^/]+\/status$/.test(topic)) { // closed for good
+    const { [topic.split("/")[2]]: _, ...rest } = state.agents;
+    state.agents = rest;
+    return changed();
+  }
   let v;
   try { v = JSON.parse(payload.toString()); } catch { return; }
   const p = topic.split("/");

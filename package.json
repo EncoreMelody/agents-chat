@@ -1,6 +1,6 @@
 {
   "name": "agents-chat",
-  "version": "0.9.6-F",
+  "version": "0.10.0-F",
   "description": "A group chat for your coding agents: @mention, hand-offs, tasks and permission prompts on one local page",
   "private": true,
   "license": "MIT",

@@ -4,6 +4,7 @@ import Face, { Icon } from "./Face.jsx";
 import { command } from "./bus.js";
 import { renew } from "./files.js";
 import { clock, stateWord, tone } from "./words.js";
+import Remove from "./Remove.jsx";
 
 // ===== can be changed =====
 const TILES = ["#2f7d5b", "#b4552d", "#4a62c4", "#8a4fb0", "#a13d74", "#1f6f9f", "#7a6a1f", "#5b6b78"]; // colours of the room letters
@@ -20,16 +21,17 @@ function Agent({ a, onSetup, fail }) {
   const free = a.online && !a.launching && !a.attention && !a.room && ["idle", "done", "error"].includes(a.state);
   const go = async () => { setBusy(true); try { await renew(a.name); } catch (e) { fail(`${a.label} 沒有換新對話：${e.message}`); } setBusy(false); setSure(false); };
   const word = stateWord(a);
+  const can = a.of ? "換新對話或收掉" : "換新對話"; // a second session can also be closed for good
   return (
-    <li className={tone(a)}>
+    <li className={`${tone(a)} ${a.of ? "twin" : ""}`}>
       <div className="line">
         <button type="button" className="row" title={[`${a.label}：${word}`, a.terminal, `最近一小時叫醒 ${a.wakesLastHour} 次`, "按一下調整模型和語氣"].filter(Boolean).join("\n")} aria-label={`${a.label}，${word}，調整`} onClick={() => onSetup(a.name)}>
           <Face a={a} /><b>{a.label}</b><small>{word}{a.queued > 0 && `・排隊 ${a.queued}`}</small></button>
         {!a.online && !a.launching && <button type="button" className="small" onClick={() => run({ do: "member.start", names: [a.name] })}>叫起來</button>}
         {a.stuck && <button type="button" className="small" title="不再等這一輪，讓下一則送出" onClick={() => run({ do: "member.release", name: a.name })}>放行</button>}
-        {a.online && !a.stuck && <button type="button" className="mini" aria-label={`${a.label} 換新對話`} aria-expanded={sure} disabled={!free} title={free ? "換新對話：從空白開始，比較省 token" : "它做完這一輪才能換新對話"} onClick={() => setSure(!sure)}><Icon name="message-square-plus" /></button>}
+        {(a.online || a.of) && !a.stuck && !a.launching && <button type="button" className="mini" aria-label={`${a.label} ${can}`} aria-expanded={sure} disabled={a.online && !free} title={a.online && !free ? `它做完這一輪才能${can}` : a.of ? can : "換新對話：從空白開始，比較省 token"} onClick={() => setSure(!sure)}><Icon name="message-square-plus" /></button>}
       </div>
-      {sure && a.online && <div className="sure"><p>{RENEW_WARNING}</p><button type="button" className="send" disabled={busy || !free} onClick={go}>{busy ? "正在換…" : "換新對話"}</button><button type="button" className="quiet" disabled={busy} onClick={() => setSure(false)}>取消</button></div>}
+      {sure && (a.online || a.of) && <div className="sure"><p>{RENEW_WARNING}</p>{a.online && <button type="button" className="send" disabled={busy || !free} onClick={go}>{busy ? "正在換…" : "換新對話"}</button>}{a.of && <Remove a={a} fail={fail} />}<button type="button" className="quiet" disabled={busy} onClick={() => setSure(false)}>取消</button></div>}
     </li>);
 }
 

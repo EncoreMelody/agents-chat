@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { command } from "./bus.js";
-import { findMentions, nameOf, openMention } from "./mentions.js";
+import { changeMention, findMentions, nameOf, openMention } from "./mentions.js";
+import { jam } from "./twins.js";
+import Remove from "./Remove.jsx";
 import { show, sizeWord, upload } from "./files.js";
 import { stateWord } from "./words.js";
 import Face from "./Face.jsx";
@@ -63,7 +65,10 @@ export default function Composer({ room, agents, reply, clearReply, fail, limits
   const online = allowed.filter((a) => a.online);
   const mentions = findMentions(text, allowed);
   const targets = mentions.includes("all") ? [...new Set([...room.members, ...mentions.filter((m) => m !== "all")])] : mentions;
-  const asleep = targets.filter((n) => !agents.find((a) => a.name === n)?.online);
+  const absent = targets.map((n) => agents.find((a) => a.name === n)).filter((a) => a && !a.online);
+  const asleep = absent.filter((a) => !a.launching).map((a) => a.name);
+  const coming = absent.filter((a) => a.launching).map((a) => a.name);
+  const stuck = jam(allowed, mentions.filter((m) => m !== "all")); // someone named is busy: offer another session
   const choices = menu ? [...allowed].sort((a, b) => rank(a) - rank(b)).map((a) => ({ key: nameOf(a), a }))
     .concat({ key: "all" }).filter((c) => c.key.startsWith(menu.word) || c.a?.name.startsWith(menu.word) || c.a?.label.toLowerCase().startsWith(menu.word)) : [];
 
@@ -82,9 +87,21 @@ export default function Composer({ room, agents, reply, clearReply, fail, limits
   const toggle = (name) => {
     if (mentions.includes(name)) {
       const a = agents.find((x) => x.name === name);
-      setText(text.replace(new RegExp(`(^|[^A-Za-z0-9._-])@(?:${name}|${a.label})(?![A-Za-z0-9_-]) ?`, "gi"), "$1"));
+      setText(changeMention(text, a));
       box.current.focus();
     } else insert(called(name), text.length, text.length);
+  };
+
+  // The owner decides: nothing is ever moved to another session by itself.
+  const handOver = async () => {
+    let to = stuck.free && nameOf(stuck.free);
+    if (!to) {
+      const r = await command({ do: "member.add", of: stuck.busy.name, room: room.id });
+      if (!r.ok) return fail(r.error);
+      to = r.name;
+    }
+    setText((t) => changeMention(t, stuck.busy, to));
+    box.current.focus();
   };
 
   const oneTarget = !mentions.includes("all") && targets.length === 1;
@@ -157,9 +174,11 @@ export default function Composer({ room, agents, reply, clearReply, fail, limits
         <button type="button" className="send" disabled={!ready} onClick={send}>{task ? "派工" : "送出"}</button>
       </div>
       {outside.length > 0 && <p className="outside">附件內容會送到外部或免費的模型（{outside.map(called).join("、")}），公司資料請不要給它看</p>}
+      {stuck && <p className="spare"><span>{stuck.busy.label} 正在忙，這則會排隊</span><button type="button" onClick={handOver}>{stuck.free ? `改給 ${stuck.free.label}（有空）` : `多開一位 ${agents.find((a) => a.name === (stuck.busy.of ?? stuck.busy.name)).label} 來做`}</button></p>}
       <div className="foot">
         <span className={targets.length ? "will" : "hint"}>
           {task && !oneTarget ? "派工要剛好 @ 一位" : targets.length ? `會叫醒 ${targets.map(called).join("、")}` : "沒有 @ 任何人，只留言、不叫醒"}
+          {coming.length > 0 && <> · {coming.map(called).join("、")} 正在開，好了就送</>}
           {asleep.length > 0 && <> · {asleep.map(called).join("、")} 不在場，會排隊 <button type="button" className="quiet" onClick={async () => { const r = await command({ do: "member.start", names: asleep }); if (!r.ok) fail(r.error); }}>叫起來</button></>}
         </span>
         <label><input type="checkbox" checked={task} onChange={(e) => setTask(e.target.checked)} />派工</label>
@@ -170,6 +189,7 @@ export default function Composer({ room, agents, reply, clearReply, fail, limits
 
 function Roster({ room, agents, fail, close }) {
   const start = async (names) => { const r = await command({ do: "member.start", room: room.id, names }); if (!r.ok) fail(r.error); };
+  const more = async (of) => { const r = await command({ do: "member.add", room: room.id, of }); if (!r.ok) fail(r.error); };
   const leave = async (name) => { const r = await command({ do: "room.kick", room: room.id, name }); if (!r.ok) fail(r.error); };
   const can = agents.filter((a) => !(room.confidential && a.free));
   const rest = can.filter((a) => !a.online && !a.launching);
@@ -183,6 +203,8 @@ function Roster({ room, agents, fail, close }) {
           {!no && !a.online && !a.launching && <button type="button" onClick={() => start([a.name])}>叫起來</button>}
           {!no && a.online && !inside && <button type="button" onClick={() => start([a.name])}>加入</button>}
           {inside && <button type="button" className="quiet" disabled={room.members.length < 2 || room.working.includes(a.name)} onClick={() => leave(a.name)}>移出</button>}
+          {!no && !a.of && a.more && a.online && <button type="button" className="quiet" title={`再開一個 ${a.label}，加入這個房間。記憶分開，可以同時做不同的事`} onClick={() => more(a.name)}>多開一位</button>}
+          {a.of && !a.launching && <Remove a={a} fail={fail} />}
         </div>);
       })}
       <div className="who end">{rest.length > 1 && <button type="button" onClick={() => start(rest.map((a) => a.name))}>全部叫起來（{rest.length} 位，一次開一位）</button>}

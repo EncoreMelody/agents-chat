@@ -1,0 +1,13 @@
+// "收掉": closes a second session for good. Asks once, because what it remembers is gone afterwards.
+import React, { useState } from "react";
+import { command } from "./bus.js";
+
+const WARNING = "收掉後它聊過的就忘了，房間裡的對話還在。"; // can be changed
+
+export default function Remove({ a, fail }) {
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const go = async () => { setBusy(true); const r = await command({ do: "member.remove", name: a.name }); setBusy(false); setSure(false); if (!r.ok) fail(`${a.label} 沒有收掉：${r.error}`); };
+  if (!sure) return <button type="button" className="quiet" aria-label={`收掉 ${a.label}`} title={WARNING} onClick={() => setSure(true)}>收掉</button>;
+  return <><button type="button" className="danger" title={WARNING} disabled={busy} onClick={go}>{busy ? "正在收…" : "確定收掉"}</button><button type="button" className="quiet" disabled={busy} onClick={() => setSure(false)}>取消</button></>;
+}

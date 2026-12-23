@@ -3,15 +3,11 @@
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
+import { openBrowser } from "./browser.mjs";
 import { boot, sleep, until } from "./fake.mjs";
 
 const shots = process.argv[2] ?? join(import.meta.dirname, "shots");
 mkdirSync(shots, { recursive: true });
-const root = join(process.env.LOCALAPPDATA, "ms-playwright");
-const shell = readdirSync(root).filter((d) => d.startsWith("chromium_headless_shell")).sort().at(-1);
-const dir = join(root, shell);
-const exe = readdirSync(dir, { recursive: true }).find((f) => /headless[-_]shell\.exe$/.test(f));
 
 const CARD = `三種做法比較如下，我傾向**事件**。
 
@@ -79,7 +75,7 @@ const x = await boot({
   codex: slow(1500, (a) => a.write("claude", "斷線後 2 秒重連，歷史會補齊。@claude 你再確認")),
   opencode: async () => {}, cline: slow(6000, (a) => a.write("", "收到，我來整理")),
 }, { offline: ["opencode"], limits: { maxHandoffs: 2 } });
-const browser = await chromium.launch({ executablePath: join(dir, exe) });
+const browser = await openBrowser();
 let failed = null;
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });

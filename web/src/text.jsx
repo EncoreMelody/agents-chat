@@ -18,7 +18,7 @@ const Link = ({ url, label }) => {
   return <>{label && label !== url ? `${label} ` : ""}<a href={href} target="_blank" rel="noopener noreferrer">{url}</a>{isLocalPage(href) && <button type="button" className="filelink small" onClick={() => show({ url: href })}>預覽</button>}</>;
 };
 
-const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(!?\[[^\]\n]*\]\((?:<[^>\n]+>|[^)\s]+)\))|(https?:\/\/[^\s<>"'，。；、）)]+)|(@(?:[A-Za-z][A-Za-z0-9_-]*|[\u4e00-\u9fff]{1,12}))/g;
+const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(!?\[[^\]\n]*\]\((?:<[^>\n]+>|[^)\s]+)\))|(https?:\/\/[^\s<>"'，。；、）)]+)|(@(?:[A-Za-z][A-Za-z0-9_-]*|[\u4e00-\u9fff]{1,12}(?:-\d+)?))/g;
 export function Inline({ text, agents = [] }) {
   const out = [];
   let at = 0;
@@ -34,7 +34,7 @@ export function Inline({ text, agents = [] }) {
     } else if (m[4]) out.push(<Link key={k} url={s} />);
     else {
       const word = s.slice(1).toLowerCase();
-      const a = agents.find((x) => x.name === word || x.label.toLowerCase() === word) ?? (/^[\u4e00-\u9fff]/.test(word) ? agents.find((x) => word.startsWith(x.label)) : null);
+      const a = agents.find((x) => x.name === word || x.label.toLowerCase() === word) ?? (/^[\u4e00-\u9fff]/.test(word) ? agents.filter((x) => word.startsWith(x.label.toLowerCase())).sort((x, y) => y.label.length - x.label.length)[0] : null);
       const mine = a && word !== a.name ? s.slice(0, a.label.length + 1) : s; // "@小幫手你好": only the name
       out.push(a ? <b key={k} className="at" style={{ "--who": a.color }}>{mine}</b> : s, s.slice(a ? mine.length : s.length));
     }

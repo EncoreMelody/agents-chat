@@ -31,7 +31,7 @@ test("安全：Origin、Host、權杖、唯讀 TCP、遺言、上層路徑", asy
   ro.on("message", (topic) => got.push(topic));
   await ro.subscribeAsync("chat/#");
   ro.on("error", () => {});
-  await sleep(200);
+  await until(() => got.includes(`chat/rooms/${room}/state`)); // it can read; writing below gets it thrown out
   ro.publish("chat/cmd", JSON.stringify({ do: "say", room, text: "冒充" }));
   ro.publish(`chat/rooms/${room}/messages`, "{}");
   await sleep(400);

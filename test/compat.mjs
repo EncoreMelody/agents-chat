@@ -26,7 +26,7 @@ const results = await Promise.all(VERSIONS.map(async (v) => {
   const good = real.startsWith(`v${v}`) && !build.code && !tests.code && n("pass") > 1;
   console.log(`${good ? "OK  " : "FAIL"} Node ${real}: build ${build.code ? "failed" : "ok"}, tests ${n("pass")} passed, ${n("fail")} failed`);
   if (build.code) console.log(build.out.slice(-1500));
-  if (tests.code) console.log(tests.out.split("\n").filter((l) => /^\s*not ok|error:|Cannot find/.test(l)).slice(0, 20).join("\n"));
+  if (tests.code) console.log(tests.out.split(/^(?=\s*(?:not )?ok \d)/m).filter((b) => /^\s*not ok/.test(b)).map((b) => b.slice(0, 1500)).join("\n") || tests.out.slice(-1500));
   return good;
 }));
 rmSync(tmp, { recursive: true, force: true });

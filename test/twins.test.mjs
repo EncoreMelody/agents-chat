@@ -73,14 +73,16 @@ test("收掉：忙碌、沒交卷、有訊息在等時不收；收掉後離開�
   t.after(() => x.app.close());
   const p = await page(x.base); t.after(() => p.c.end(true));
   const { room } = await p.cmd({ do: "room.create", title: "收掉", members: ["agy"] });
-  await p.cmd({ do: "member.add", of: "agy", room });
+  // Straight into the bridge, in the same moment: over the network it might be ready or done by then.
+  const { commands } = x.app, no = (why) => assert.rejects(commands["member.remove"]({ name: "agy-2" }), why);
+  commands["member.add"]({ of: "agy", room });
+  await no(/正在開/);
   const own = (await p.cmd({ do: "room.create", title: "只有它", members: ["agy-2"] })).room;
-  assert.match((await p.cmd({ do: "member.remove", name: "agy-2" })).error, /正在開/);
   await ready(x, p, "agy-2");
-  await p.cmd({ do: "say", room, to: ["agy-2"], text: "@agy-2 在嗎" });
-  assert.match((await p.cmd({ do: "member.remove", name: "agy-2" })).error, /在等它/);
+  commands.say({ room, to: ["agy-2"], text: "@agy-2 在嗎" });
+  await no(/在等它/);
   await until(() => x.app.router.busy["agy-2"]);
-  assert.match((await p.cmd({ do: "member.remove", name: "agy-2" })).error, /正在忙/);
+  await no(/正在忙/);
   await until(() => msgs(x, room).some((m) => m.body === "我是二號") && !x.app.router.busy["agy-2"]);
   const { task } = await p.cmd({ do: "task", room, to: "agy-2", title: "丙", text: "做丙" });
   await until(() => !x.app.router.queued("agy-2") && !x.app.router.busy["agy-2"]);

@@ -1,0 +1,80 @@
+// Several sessions of one agent, on the built page, against fake agents. Uses no quota.
+//   node test/ui-twins.mjs [folder for screenshots]
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { openBrowser } from "./browser.mjs";
+import { boot, sleep, until } from "./fake.mjs";
+
+const shots = process.argv[2] ?? join(import.meta.dirname, "shots");
+mkdirSync(shots, { recursive: true });
+let slow = 6000;
+const say = (words) => async ({ write }) => { await sleep(slow); write("", words); };
+const x = await boot({ agy: say("一號做完了"), "agy-2": say("二號做完了"), "agy-3": say("三號"), claude: say("好"), hermes: say("好") }, { offline: ["agy-2", "agy-3"] });
+const browser = await openBrowser();
+let failed = null;
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+  page.setDefaultTimeout(9000);
+  const errors = [];
+  page.on("console", (m) => m.type() === "error" && errors.push(m.text())); page.on("pageerror", (e) => errors.push(String(e)));
+  const { room: id } = await x.app.commands["room.create"]({ title: "兩件事", members: ["agy"] });
+  await page.goto(x.base);
+  const room = page.getByRole("region", { name: "兩件事" }), box = room.locator("textarea"), side = page.locator(".side");
+  const members = () => x.app.router.rooms[id].members;
+
+  // busy: the page offers one more, and puts its name into the text
+  await box.fill("@agy 做甲"); assert.equal(await room.locator(".spare").count(), 0); await box.press("Enter");
+  await until(() => x.app.router.busy.agy);
+  await box.fill("@agy 做乙");
+  await room.getByText("agy 正在忙，這則會排隊").waitFor();
+  await page.screenshot({ path: join(shots, "30-busy.png") });
+  await room.getByRole("button", { name: "多開一位 agy 來做" }).click();
+  await until(async () => (await box.inputValue()) === "@agy-2 做乙");
+  assert.deepEqual(members(), ["agy", "agy-2"]);
+  await box.press("Enter");
+  await until(() => x.app.router.busy.agy && x.app.router.busy["agy-2"]); // both at once
+  await room.locator(".typing", { hasText: "agy-2" }).waitFor();
+  await page.screenshot({ path: join(shots, "31-both.png") });
+  await room.getByText("一號做完了").waitFor(); await room.getByText("二號做完了").waitFor();
+  assert.deepEqual((await side.locator(".crew b").allInnerTexts()).slice(0, 2), ["agy", "agy-2"]);
+
+  // one is free: hand over to it instead of opening a third
+  await until(() => !x.app.router.busy.agy && !x.app.router.busy["agy-2"]);
+  await box.fill("@agy 做丙"); await box.press("Enter"); await until(() => x.app.router.busy.agy);
+  await box.fill("@agy 做丁"); await room.getByRole("button", { name: "改給 agy-2（有空）" }).click();
+  assert.equal(await box.inputValue(), "@agy-2 做丁");
+  assert.equal(await room.locator(".spare").count(), 0);
+  await room.locator(".pick", { hasText: "@agy-2" }).click(); // click = take the name out again
+  assert.equal(await box.inputValue(), "做丁"); await box.fill("");
+
+  // "+" panel: open one more, close it again
+  await room.getByRole("button", { name: "叫代理起來或調整成員" }).click();
+  const who = (t) => room.locator(".who").filter({ has: page.getByText(t, { exact: true }) });
+  assert.equal(await who("Hermes").getByRole("button", { name: "多開一位" }).count(), 0); // lives in a container
+  await who("agy").getByRole("button", { name: "多開一位" }).click();
+  await who("agy-3").getByRole("button", { name: "收掉 agy-3" }).waitFor();
+  await page.screenshot({ path: join(shots, "32-panel.png") });
+  await who("agy-3").getByRole("button", { name: "收掉 agy-3" }).click();
+  await who("agy-3").getByRole("button", { name: "確定收掉" }).click();
+  await who("agy-3").waitFor({ state: "detached" });
+  assert.deepEqual(members(), ["agy", "agy-2"]);
+
+  // from the side column; what it said keeps its name and colour, also after a reload
+  await side.getByRole("button", { name: "agy-2 換新對話或收掉" }).click();
+  await page.screenshot({ path: join(shots, "33-side.png") });
+  await side.getByRole("button", { name: "收掉 agy-2" }).click(); await side.getByRole("button", { name: "確定收掉" }).click();
+  await side.locator(".crew b", { hasText: "agy-2" }).waitFor({ state: "detached" });
+  await page.reload();
+  const said = room.locator(".msg", { hasText: "二號做完了" });
+  await said.waitFor();
+  assert.equal(await said.locator("header b").innerText(), "agy-2");
+  assert.equal(await said.evaluate((e) => e.style.getPropertyValue("--who")), x.config.MEMBERS.agy.color);
+  await room.getByText("主人收掉了 agy-2").waitFor();
+  await page.screenshot({ path: join(shots, "34-gone.png") });
+  assert.deepEqual(errors, []);
+  console.log("UI twins OK", shots);
+} catch (e) { failed = e; for (const p of browser.contexts().flatMap((c) => c.pages())) await p.screenshot({ path: join(shots, "failed-twins.png") }).catch(() => {}); }
+await browser.close();
+if (failed) { console.error(failed); process.exit(1); }
+process.exit(0);

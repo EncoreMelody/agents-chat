@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findMentions, openMention } from "../web/src/mentions.js";
+import { changeMention, findMentions, openMention } from "../web/src/mentions.js";
 import { parsePost } from "../server/outbox.mjs";
 const A = [{ name: "agy", label: "agy" }, { name: "claude", label: "Claude" }, { name: "codex", label: "Codex" }, { name: "hermes", label: "小幫手" }];
 
@@ -30,4 +30,13 @@ test("發言檔檔頭的各種寫法", () => {
   assert.deepEqual(parsePost("---\nto: []\n---\n@agy 只在內文").to, []);
   assert.deepEqual(parsePost("沒有檔頭 @agy"), { head: {}, to: [], body: "沒有檔頭 @agy" });
   assert.equal(parsePost("---\nroom: r\n---\na\n---\nb").body, "a\n---\nb");
+});
+test("多開的代理：名字帶編號也認得，換人時不會動到別的名字", () => {
+  const T = [...A, { name: "agy-2", label: "agy-2" }, { name: "hermes-2", label: "小幫手-2" }];
+  assert.deepEqual(findMentions("@agy-2->主題，@小幫手-2你好", T), ["agy-2", "hermes-2"]);
+  assert.deepEqual(findMentions("@agy 和 @小幫手你好", T), ["agy", "hermes"]);
+  assert.equal(changeMention("@agy 做甲，不是 @agy-2", T[0], "agy-3"), "@agy-3 做甲，不是 @agy-2");
+  assert.equal(changeMention("@agy->甲 me@agy.com", T[0], "agy-2"), "@agy-2->甲 me@agy.com");
+  assert.equal(changeMention("@agy @agy-2 做", T[0]), "@agy-2 做");
+  assert.equal(changeMention("@小幫手-2你好 @小幫手 早", T[3], "agy"), "@小幫手-2你好 @agy 早");
 });

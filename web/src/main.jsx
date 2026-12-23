@@ -110,7 +110,7 @@ function App() {
   const [toast, setToast] = useState(null);
   const timer = useRef();
   const fail = useCallback((t) => { setToast(t); clearTimeout(timer.current); timer.current = setTimeout(() => setToast(null), 8000); }, []);
-  const agents = useMemo(() => s.order.map((n) => s.agents[n]), [s.order, s.agents]);
+  const agents = useMemo(() => (s.bridge?.order ?? []).map((n) => s.agents[n]).filter(Boolean), [s.bridge, s.agents]);
 
   // A narrow window has no space for the open column: it lies on top there, and is folded at first.
   const narrow = useMedia("(max-width: 760px)"), phone = useMedia("(max-width: 520px)");

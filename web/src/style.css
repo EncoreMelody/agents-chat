@@ -238,3 +238,9 @@ table { border-collapse: collapse; font-size: 14px; min-width: 60%; } th, td { t
   .sidebox { width: 52px; } .side.open { position: fixed; inset: 0 auto 0 0; --w: min(270px, 86vw); box-shadow: 0 0 30px #0006; } .shade { position: fixed; inset: 0; background: #0005; }
 }
 @media (max-width: 520px) { .sidebox, .side.rail { width: 46px; } .wall.one .col.asks { flex: 1; border: 0; } .wall.one .log { padding: 8px 12px; } .wall.one .composer { padding: 8px 10px; } }
+
+/* a second session of an agent: agy-2 */
+.face { position: relative; } .face > .no { position: absolute; right: -5px; bottom: -5px; min-width: 13px; padding: 0 2px; border-radius: 7px; background: var(--who); color: #fff; font: 700 10px/13px system-ui, sans-serif; text-align: center; }
+.side.open .twin .row { padding-left: 20px; }
+.spare { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; color: var(--busy); margin-top: 5px; } .spare button { font-size: 13px; padding: 1px 10px; }
+.danger { color: var(--bad); border-color: var(--bad); }
