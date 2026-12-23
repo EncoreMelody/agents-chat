@@ -23,10 +23,21 @@ export default function Composer({ room, agents, reply, clearReply, fail, limits
   const box = useRef(null);
   const caret = useRef(null);
 
+  // As high as its text. In a room that is not shown everything measures 0: then leave it to the browser, and measure when it is shown.
+  const fit = () => {
+    const el = box.current;
+    el.style.height = "";
+    if (el.offsetWidth) el.style.height = `${Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, 180)}px`;
+  };
+  useLayoutEffect(() => {
+    let width = box.current.offsetWidth;
+    const ro = new ResizeObserver(() => { const w = box.current?.offsetWidth; if (w === undefined || w === width) return; width = w; fit(); }); // shown, or the lines break elsewhere
+    ro.observe(box.current);
+    return () => ro.disconnect();
+  }, []);
   useLayoutEffect(() => {
     const el = box.current;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+    fit();
     if (caret.current != null) { el.focus(); el.setSelectionRange(caret.current, caret.current); caret.current = null; }
   }, [text]);
 

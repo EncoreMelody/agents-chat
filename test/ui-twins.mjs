@@ -161,6 +161,10 @@ try {
   await side.getByRole("button", { name: "以前的對話" }).click(); await past.getByRole("button", { name: "群聊以外的" }).click();
   await far.getByRole("button", { name: "繼續…" }).click(); await far.getByText("會把原本這段搬進群聊").waitFor(); await far.getByRole("button", { name: "在這裡繼續" }).waitFor();
   await page.screenshot({ path: join(shots, "41-go-on.png") }); await page.keyboard.press("Escape");
+  // The input box of a room that was hidden when the page opened is as high as any other.
+  await page.reload(); const tabs = page.locator(".tabs > div button"); await tabs.first().waitFor(); assert.ok(await tabs.count() > 1);
+  for (let i = 0; i < await tabs.count(); i++) { await tabs.nth(i).click(); await page.waitForTimeout(80); const h = await page.locator(".composer textarea:visible").evaluateAll((l) => l.map((e) => e.offsetHeight)); assert.ok(h.length && h.every((v) => v >= 34), `input box ${i}: ${h}`); }
+  const last = page.locator(".composer textarea:visible").last(), rowHigh = (await last.boundingBox()).height; await last.fill("一\n二\n三"); assert.ok((await last.boundingBox()).height > rowHigh + 30); await last.fill(""); assert.equal((await last.boundingBox()).height, rowHigh);
   assert.deepEqual(errors, []);
   console.log("UI twins OK", shots);
 } catch (e) { failed = e; for (const p of browser.contexts().flatMap((c) => c.pages())) await p.screenshot({ path: join(shots, "failed-twins.png") }).catch(() => {}); }
