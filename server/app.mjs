@@ -921,9 +921,10 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   for (const n of names) {
     const t = herdr.terminals[n];
     if (!t || unused[n] || sessions.latest(n)) continue;
+    const since = fresh[n] ?? iso((await herdr.info(n).catch(() => null))?.created_ms ?? t.created); // "hc ls" does not say when it was opened
     for (const r of Object.keys(router.rooms)) {
       const said = store.messages(r).findLast((m) => m.from === n);
-      if (said && said.ts > (fresh[n] ?? iso(t.created))) await remember(n, r, said.ts);
+      if (said && said.ts > since) await remember(n, r, said.ts);
     }
   }
   for (const n of saved.pending ?? []) if (Object.hasOwn(MEMBERS, n) && !herdr.terminals[n]) launching.set(n, "queued");

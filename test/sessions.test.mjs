@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { boot, page, sleep, until } from "./fake.mjs";
+import { FakeHerdr, boot, page, sleep, until } from "./fake.mjs";
 import { Sessions } from "../server/sessions.mjs";
 import { listText, resume } from "../tools/sessions.mjs";
 
@@ -99,6 +99,18 @@ test("重開機後終端全沒了：索引還在，叫得回來；還沒說話�
   assert.equal((await two.api("/api/models/set", { name: "agy", model: "lab/big-2", keep: true })).kept, true);
   await until(() => two.x.herdr.argvs.length === 2);
   assert.ok(two.x.herdr.argvs[1].join(" ").endsWith(`-s ${one.rows()[0].session}`));
+});
+
+test("更新到有索引的版本：在場的代理，之前說過話的那段也補登", async (t) => {
+  const one = await setup(t, { agy: ({ write }) => write("", "以前說的") });
+  const { room } = await one.p.cmd({ do: "room.create", title: "舊房間", members: ["agy"] });
+  await one.say(room, "agy", "你好"); await until(() => one.rows().length === 1);
+  await one.close(); rmSync(join(one.x.dir, "data", "sessions.jsonl"));
+  const { up, info } = FakeHerdr.prototype; t.after(() => Object.assign(FakeHerdr.prototype, { up, info }));
+  FakeHerdr.prototype.up = function (n) { up.call(this, n); this.terminals[n].created = Date.now(); }; // like the real one: when the bridge first saw it
+  FakeHerdr.prototype.info = async () => ({ session: "old-talk", created_ms: 1 });
+  const two = await boot({ agy: async () => {} }, { dir: one.x.dir }); t.after(() => two.app.close());
+  assert.deepEqual(two.app.sessions.list().map((e) => [e.no, e.session, e.rooms]), [[1, "old-talk", [room]]]);
 });
 
 test("接不回就明講：不偷偷換成新對話，也不關掉現在這段", async (t) => {
