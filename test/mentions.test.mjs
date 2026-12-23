@@ -10,6 +10,8 @@ test("有 @ 才算點名；email、沒有 @ 的名字、不認得的名字都不
   assert.deepEqual(findMentions("請@Claude和 @codex看", A), ["claude", "codex"]);
   assert.deepEqual(findMentions("寄到 me@agy.com、@nobody、@agyx", A), []);
   assert.deepEqual(findMentions("@agy @agy @all", A), ["agy", "all"]);
+  for (const arrow of ["->", "-> ", " -> ", "→", " → "]) assert.deepEqual(findMentions(`@agy${arrow}主題`, A), ["agy"], arrow);
+  assert.deepEqual(findMentions("@agy-x 你好", A), []);
 });
 test("中文名字也能點名，後面直接接字也可以", () => {
   assert.deepEqual(findMentions("@小幫手你好，@agy 也來", A), ["hermes", "agy"]);

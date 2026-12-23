@@ -5,6 +5,7 @@ import { FilesHere, Markdown, splitCards } from "./text.jsx";
 import { FileCards } from "./FileCards.jsx";
 import { command } from "./bus.js";
 import { clock } from "./words.js";
+import { fold, sumUp } from "./fold.js";
 import Composer from "./Composer.jsx";
 import { Icon } from "./Face.jsx";
 
@@ -50,6 +51,15 @@ const Message = React.memo(function Message({ m, agents, onReply, onSay }) {
     </li>);
 });
 
+function Answers({ list, agents }) {
+  const nameOf = (n) => agents.find((a) => a.name === n)?.label ?? n;
+  return (
+    <li className="sys"><details>
+      <summary><time>{clock(list[0].ts)}</time> {sumUp(list, nameOf)}</summary>
+      <ul>{list.map((a) => <li key={a.id}><time>{clock(a.ts)}</time> {nameOf(a.who)}「{a.choice}」：<code>{a.what}</code></li>)}</ul>
+    </details></li>);
+}
+
 export default function Room({ onRename, room, messages, agents, tasks, fail, limits }) {
   const drop = useRef(null); // set by the composer
   const [over, setOver] = useState(false);
@@ -59,6 +69,7 @@ export default function Room({ onRename, room, messages, agents, tasks, fail, li
     for (const m of messages) for (const f of m.files ?? []) { seen.delete(f.path.toLowerCase()); seen.set(f.path.toLowerCase(), { ...f, from: m.from, ts: m.ts }); }
     return [...seen.values()].reverse();
   }, [messages]);
+  const rows = useMemo(() => fold(messages), [messages]);
   const [reply, setReply] = useState(null);
   const list = useRef(null);
   const stick = useRef(true);
@@ -101,7 +112,7 @@ export default function Room({ onRename, room, messages, agents, tasks, fail, li
       {open.map((t) => <div className="banner task" key={t.id}><span><b>{t.to}</b> 正在做：{t.title}</span><button type="button" className="quiet" onClick={() => run({ do: "task.cancel", task: t.id })}>不追蹤了</button></div>)}
       <ol className="log" ref={list} onScroll={onScroll} tabIndex={0} aria-label="對話">
         {!messages.length && <li className="empty">還沒有人說話。在下面 @ 一位代理開始。</li>}
-        {messages.map((m) => <Message key={m.msg_id} m={m} agents={agents} onReply={setReply} onSay={onSay} />)}
+        {rows.map(({ m, answers }) => (answers ? <Answers key={answers[0].id} list={answers} agents={agents} /> : <Message key={m.msg_id} m={m} agents={agents} onReply={setReply} onSay={onSay} />))}
         {working.map((a) => <li key={a.name} className="typing" style={{ "--who": a.color }}><b>{a.label}</b> {a.state === "blocked" ? "停著等你回答，問題在「等你回答」那一欄" : "正在處理"}<i /><i /><i /></li>)}
       </ol>
       {behind && <button type="button" className="newer" onClick={() => { stick.current = true; setBehind(false); list.current.scrollTop = list.current.scrollHeight; }}>有新訊息 ↓</button>}

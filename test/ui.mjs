@@ -330,6 +330,9 @@ try {
   await r1.getByRole("button", { name: /^檔案 \d/ }).click();
 
   // ---- answer a terminal's question here ----
+  const manual = Object.values(x.app.router.rooms).find((r) => r.title === "手冊整理").id;
+  const atWork = () => { x.app.router.busy.cline = { room: manual, thread: "t", at: Date.now(), posted: true, msgIds: [] }; }; // so the answer is written into that room
+  atWork();
   x.herdr.ask("cline", [" Bash command", " <img src=x onerror=window.hacked=7>", " Do you want to proceed?"], ["Yes", "Yes, and don't ask again for `ls`", "No, and tell cline what to do"], () => { x.herdr.terminals.cline.state = "done"; });
   const asked = page.getByRole("region", { name: "cline 在問你" });
   await asked.getByRole("button", { name: /可以，以後同類的不再問/ }).waitFor();
@@ -349,6 +352,19 @@ try {
   await asked.waitFor({ state: "detached" });
   assert.deepEqual(x.herdr.pressed, ["cline:down", "cline:down", "cline:enter"]);
   assert.equal(await page.title(), "agents-chat");
+  atWork();
+  x.herdr.ask("cline", [" Bash command", " │ node -v", " Do you want to proceed?"], ["Yes", "No"], () => { x.herdr.terminals.cline.state = "done"; });
+  await asked.getByRole("button", { name: /^可以/ }).first().click();
+  await asked.waitFor({ state: "detached" });
+  // both answers are one closed line; a click shows the commands
+  const kept = room("手冊整理").locator(".log details");
+  await kept.getByText(/問了 2 次，你選了 .*No.* 1 次、Yes 1 次/).waitFor();
+  assert.equal(await kept.getByText("node -v").isVisible(), false);
+  await page.screenshot({ path: join(shots, "24-answers.png") });
+  await kept.locator("summary").click();
+  await kept.getByText("node -v").waitFor();
+  await page.screenshot({ path: join(shots, "25-answers-open.png") });
+  x.app.router.release("cline");
   // no numbered list: the whole screen and a few keys
   x.herdr.ask("cline", ["Trust this folder?   [Allow]  Reject"], [], () => { x.herdr.terminals.cline.state = "done"; });
   await asked.getByText("Trust this folder?").waitFor();

@@ -5,8 +5,8 @@ export function findMentions(text, agents) {
   const out = [];
   // A Chinese name has no end of its own ("@小幫手你好"), so those are looked for by name.
   const chinese = agents.map((a) => a.label).filter((l) => l !== "" && /^[^\x00-\x7f]+$/.test(l)).sort((a, b) => b.length - a.length);
-  // Not after a letter, digit or dot: an e-mail address is not a mention.
-  for (const m of text.matchAll(new RegExp(`(^|[^A-Za-z0-9._-])@(${[...chinese, "[A-Za-z][A-Za-z0-9_-]*"].join("|")})`, "g"))) {
+  // Not after a letter, digit or dot: an e-mail address is not a mention. A name does not end in "-": "@agy->" is agy.
+  for (const m of text.matchAll(new RegExp(`(^|[^A-Za-z0-9._-])@(${[...chinese, "[A-Za-z](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?"].join("|")})`, "g"))) {
     const word = m[2].toLowerCase();
     const name = names.includes(word) ? word : byLabel[word];
     if (name && !out.includes(name)) out.push(name);

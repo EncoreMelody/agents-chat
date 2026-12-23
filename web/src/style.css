@@ -110,6 +110,9 @@ input.rename { flex: none; height: 30px; padding: 0 10px; font-size: 14px; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; font-size: 14px; min-width: 60%; } th, td { text-align: left; vertical-align: top; padding: 4px 12px 4px 0; border-bottom: 1px solid var(--line); min-width: 4.5em; } th { color: var(--soft); font-weight: 600; }
 .sys { font-size: 13px; color: var(--soft); padding: 3px 0; overflow-wrap: anywhere; }
+.sys summary { cursor: pointer; } .sys summary:hover { color: var(--ink); }
+.sys details ul { list-style: none; margin: 4px 0 4px 6px; padding-left: 12px; border-left: 2px solid var(--line); } .sys details li { padding: 2px 0; }
+.sys code { font: 12.5px/1.5 "Cascadia Mono", Consolas, monospace; }
 .empty { color: var(--soft); list-style: none; }
 .typing { font-size: 13.5px; color: var(--soft); padding: 4px 0; } .typing b { color: var(--who); }
 .typing i { display: inline-block; width: 4px; height: 4px; margin-left: 4px; border-radius: 50%; background: var(--who); animation: beat 1s infinite; } .typing i:nth-of-type(2) { animation-delay: .2s; } .typing i:nth-of-type(3) { animation-delay: .4s; }
