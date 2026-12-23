@@ -7,15 +7,16 @@ export const LIMIT = { title: 12, card: 5000, common: 1500 };
 
 export class Personas {
   // say(length) = the words for that length
-  constructor({ path, names, lengths, start, say }) {
-    Object.assign(this, { path, names, lengths, start, say });
+  // parent(name) = the agent whose card counts until this one has its own
+  constructor({ path, names, lengths, start, say, parent = () => null }) {
+    Object.assign(this, { path, names, lengths, start, say, parent });
     const saved = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
     this.common = saved.common ?? "";
     this.members = saved.members ?? {}; // cards of agents that left config.mjs are kept
   }
 
   get(name) {
-    const m = { title: "", card: "", model: "", ...this.members[name] };
+    const m = { title: "", card: "", model: "", ...this.members[this.parent(name)], ...this.members[name] };
     if (!this.lengths.includes(m.length)) m.length = this.start;
     return m;
   }
@@ -37,6 +38,11 @@ export class Personas {
     this.write(next);
   }
   setModel(name, model) { this.write({ common: this.common, members: { ...this.members, [name]: { ...this.members[name], model } } }); }
+  forget(name) {
+    if (!this.members[name]) return;
+    const { [name]: _, ...members } = this.members;
+    this.write({ common: this.common, members });
+  }
   write(next) {
     writeFileSync(`${this.path}.tmp`, JSON.stringify(next, null, 1));
     swap(`${this.path}.tmp`, this.path);

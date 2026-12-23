@@ -16,6 +16,7 @@ import { Prompts } from "./prompts.mjs";
 import { Models, NO_MENU } from "./models.mjs";
 import { KEYS, choose, readDialog, screenMark } from "./dialog.mjs";
 import { Files } from "./files.mjs";
+import { addTwin, family, nextName, savedTwins } from "./twins.mjs";
 import { Converter, decode } from "./convert.mjs";
 
 const ROOT = join(fileURLToPath(import.meta.url), "..", "..");
@@ -43,7 +44,8 @@ const iso = (t) => new Date(t).toISOString();
 const slash = (p) => p.replaceAll("\\", "/");
 
 export async function createApp({ config, herdr, log = () => {}, tickMs = 500 }) {
-  const { LIMITS, LAUNCH, CONTEXT, HOST, HTTP_PORT, MQTT_PORT, DATA_DIR, WORKSPACE, MEMBERS, FILES, PREVIEW_ROOTS, TOOLS, LENGTHS, START_LENGTH, CARD_TEMPLATES } = config;
+  const { LIMITS, LAUNCH, CONTEXT, HOST, HTTP_PORT, MQTT_PORT, DATA_DIR, WORKSPACE, MAX_SAME, FILES, PREVIEW_ROOTS, TOOLS, LENGTHS, START_LENGTH, CARD_TEMPLATES } = config;
+  const MEMBERS = { ...config.MEMBERS }; // grows and shrinks: see "member.add"
   const names = Object.keys(MEMBERS);
   for (const n of names) {
     if (!/^[a-z][a-z0-9-]{0,24}$/.test(n) || ["owner", "system", "all", "none", "null"].includes(n)) throw new Error(`config.mjs 的成員代號「${n}」不能用：要小寫英文開頭，只用英文、數字、減號`);
@@ -53,8 +55,11 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   let closed = false;
   const store = new Store(DATA_DIR);
   const saved = store.loadState();
+  // Before the router: it drops everybody it does not know from the rooms.
+  for (const [n, of] of Object.entries(saved.twins ?? {})) if (Object.hasOwn(MEMBERS, of) && !Object.hasOwn(MEMBERS, n)) addTwin(MEMBERS, names, of, n);
+  const mixed = saved.mixed ?? {}; // agent -> true: a second session of it was opened once, see Models.session
   const prompts = new Prompts({ path: join(DATA_DIR, "prompts.json"), root: ROOT, lengths: LENGTHS });
-  const personas = new Personas({ path: join(DATA_DIR, "personas.json"), names, lengths: Object.keys(LENGTHS), start: START_LENGTH, say: (l) => prompts.text(`length-${l}`) });
+  const personas = new Personas({ path: join(DATA_DIR, "personas.json"), names, lengths: Object.keys(LENGTHS), start: START_LENGTH, say: (l) => prompts.text(`length-${l}`), parent: (n) => MEMBERS[n]?.of });
   const rulesSeen = saved.rulesSeen ?? {}; // agent -> which edition of the rules it was last told to read
   const models = new Models({ members: MEMBERS, ...(config.CLIS && { clis: config.CLIS }) });
   const modelOf = (n) => personas.get(n).model || MEMBERS[n].model || "";
@@ -99,7 +104,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   // plain packet could overtake it; the older number then looked like a duplicate and was dropped.
   let line = Promise.resolve();
   const publish = (topic, value, retain = false) => {
-    const payload = JSON.stringify(value);
+    const payload = value === undefined ? "" : JSON.stringify(value); // nothing + retain = the topic is gone
     line = line.then(() => new Promise((ok) => broker.publish({ cmd: "publish", topic, payload, qos: 0, retain, dup: false }, () => ok())));
   };
 
@@ -117,13 +122,15 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const b = router.busy[n];
     const now = Date.now();
     return {
-      name: n, title: personas.get(n).title, label: MEMBERS[n].label, color: MEMBERS[n].color, icon: MEMBERS[n].icon ?? "agent", free: MEMBERS[n].free,
+      name: n, of: MEMBERS[n].of ?? null, more: canAdd(n), title: personas.get(n).title, label: MEMBERS[n].label, color: MEMBERS[n].color, icon: MEMBERS[n].icon ?? "agent", free: MEMBERS[n].free,
       online: Boolean(t), terminal: t ? `${t.name}（${t.address}）` : null, state: t?.state ?? "offline", kind: t?.kind ?? null,
       room: b?.room ?? null, stuck: Boolean(b && t && now - b.at > LIMITS.noStartMs && t.state !== "working"), queued: router.queued(n), launching: launching.get(n) ?? (switching.has(n) ? "starting" : null), launchError: launchError[n] ?? null, attention: Boolean(attention[n]) || (t?.state === "unknown" && !launching.has(n) && now - t.created > LIMITS.silentMs),
       wakesLastHour: (wakeLog[n] ?? []).filter((x) => now - x < 3600_000).length,
     };
   };
+  const canAdd = (n) => !models.cli(n)?.named && family(MEMBERS, n).length < MAX_SAME;
   const bridgeState = () => ({
+    order: [...names],
     version: pkg.version, online: true, pausedAll: router.pausedAll, herdr: herdr.reachable, tagged, limits: LIMITS, files: FILES, workspace: WORKSPACE,
   });
   const launching = new Map(); // agent -> "queued" | "starting"; one at a time, see startNext()
@@ -148,7 +155,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (!dirty) return;
     // A failed save must not stop the bridge: it stays "dirty", so the next tick tries again.
     try {
-      store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, pending: pending() });
+      store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, mixed, twins: savedTwins(MEMBERS), pending: pending() });
       dirty = false;
       if (saveFailed) log("state.json: saved again");
       saveFailed = false;
@@ -196,8 +203,12 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
 
   const header = (room, target) => ["---", `room: ${room}`, "to: []", `reply_to: ${target}`, "---"].join("\n");
   // An agent that knows the rules does not open them again by itself, so it is told when they changed.
-  const called = (n) => (/[^\x00-\x7f]/.test(MEMBERS[n].label) ? `${n} (${MEMBERS[n].label})` : n); // the owner says "@小幫手", the header needs "hermes"
-  const byLabel = Object.fromEntries(names.map((n) => [MEMBERS[n].label.toLowerCase(), n]));
+  const called = (n) => { // the owner says "@小幫手", the header needs "hermes"
+    const { label, of } = MEMBERS[n];
+    const more = [/[^\x00-\x7f]/.test(label) && label, of && `another session of ${of}, with its own memory`].filter(Boolean);
+    return more.length ? `${n} (${more.join("; ")})` : n;
+  };
+  const byLabel = (word) => names.find((n) => MEMBERS[n].label.toLowerCase() === word) ?? word;
   const wakeText = ({ name, news, ...v }) => prompts.fill("wake", { ...v, me: name, how: personas.how(name), rules: `${RULES}${news ? " (new or changed since you last read it: read it before you answer)" : ""}` });
 
   // What the agent reads. BOM on purpose: PowerShell 5.1 inside some agents misreads plain UTF-8.
@@ -294,7 +305,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       try {
         if (outbox.isRepeat(item)) { outbox.drop(item); log(`${item.name}: same reply written again, ignored`); continue; }
         const { head, to: said, body } = outbox.read(item);
-        const to = said.map((n) => (Object.hasOwn(byLabel, n) ? byLabel[n] : n));
+        const to = said.map(byLabel);
         const room = head.room || where;
         if (!room) throw new Error("沒有寫 room，也沒有正在處理的訊息");
         if (!router.room(room).members.includes(item.name)) throw new Error(`${item.name} 不是「${router.rooms[room].title}」的成員`);
@@ -472,10 +483,10 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     },
     task(c) {
       const room = router.room(c.room);
-      if (!room.members.includes(c.to)) throw new Error("這位成員不在這個房間");
       const title = text(c.title, "標題", 120);
       const body = text(c.text, "內容");
       const given = attach(c.files);
+      if (!room.members.includes(c.to)) join_(c.room, [c.to]); // like in say(): naming somebody lets them in
       const tid = id("t");
       const dir = join(WORKSPACE, "tasks", tid);
       mkdirSync(dir, { recursive: true });
@@ -522,6 +533,42 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       startNext();
       return { starting: start };
     },
+  };
+  // Another session of the same agent, so that two jobs can run at once.
+  commands["member.add"] = (c) => {
+    const of = MEMBERS[member(c.of)].of ?? c.of;
+    if (models.cli(of)?.named) throw new Error(`${MEMBERS[of].label} 住在容器裡，不能多開`);
+    if (!canAdd(of)) throw new Error(`${MEMBERS[of].label} 已經有 ${MAX_SAME} 個，不能再開（上限在 config.mjs 的 MAX_SAME）`);
+    if (c.room) router.checkMembers([of], router.room(c.room).confidential); // before anything is made
+    const n = nextName(MEMBERS, of);
+    addTwin(MEMBERS, names, of, n);
+    mixed[of] = true;
+    outbox.clear(n);
+    mkdirSync(join(WORKSPACE, "inbox", n), { recursive: true });
+    log(`${n}: the owner opened another session of ${of}`);
+    return { name: n, ...commands["member.start"]({ names: [n], room: c.room }) };
+  };
+  // Only a second session can be removed. What it said stays in the rooms.
+  commands["member.remove"] = async (c) => {
+    const n = member(c.name);
+    const { of, label } = MEMBERS[n];
+    if (!of) throw new Error("這位是設定檔裡的成員，不能收掉");
+    if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再收");
+    if (router.busy[n] || herdr.terminals[n]?.state === "working") throw new Error("它正在忙，等它做完再收");
+    const job = Object.values(tasks).find((t) => t.to === n && t.state === "open");
+    if (job) throw new Error(`它還沒交卷：「${job.title}」。等它交卷，或先按「不追蹤了」`);
+    if (router.queued(n)) throw new Error("還有訊息在等它，等它回完再收");
+    switching.add(n);
+    try { await herdr.close(n); } finally { switching.delete(n); }
+    for (const r of Object.values(router.rooms)) if (!r.archived && r.members.includes(n)) notice(r.id, `主人收掉了 ${label}`);
+    router.forget(n, of);
+    for (const o of [resume, fresh, blank, unused, talks, rulesSeen, attention, hold, launchError, wakeLog]) delete o[n];
+    personas.forget(n);
+    names.splice(names.indexOf(n), 1);
+    delete MEMBERS[n];
+    last.delete(`chat/agents/${n}/status`);
+    publish(`chat/agents/${n}/status`, undefined, true);
+    log(`${n}: the owner closed this session`);
   };
   broker.on("publish", async (packet, client) => {
     if (!client || packet.topic !== "chat/cmd") return;
@@ -614,7 +661,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   // ---- backstage: models ----
   const member = (n) => { if (typeof n !== "string" || !Object.hasOwn(MEMBERS, n)) throw new Error("沒有這位成員"); return n; };
   api["/api/models"] = async () => ({ models: Object.fromEntries(await Promise.all(names.map(async (n) => [n, {
-    now: herdr.terminals[n] ? models.now(n, await herdr.read(n).catch(() => "")) : null, set: modelOf(n), menu: Boolean(models.cli(n)?.list), keeps: models.cli(n)?.keeps !== false,
+    set: modelOf(n), menu: Boolean(models.cli(n)?.list), keeps: models.cli(n)?.keeps !== false, now: herdr.terminals[n] ? models.now(n, await herdr.read(n).catch(() => "")) : null,
   }]))) });
   api["/api/models/list"] = async (q, req) => { const { name, again } = await body(req); return models.list(member(name), Boolean(again)); };
   // A running program keeps its model, so the terminal is closed and opened again with the new one.
@@ -631,6 +678,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     log(`${n}: the owner changed the model to ${model}${session ? `, going on with ${session}` : ""}`);
     return { restarted: true, kept: Boolean(session) };
   };
+  const alone = (n) => !mixed[MEMBERS[n].of ?? n];
   function mayReopen(n) {
     if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再換");
     const t = herdr.terminals[n];
@@ -640,7 +688,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   async function reopen(n, keep, change) {
     switching.add(n);
     try {
-      const session = keep && !unused[n] ? await models.session(n, await herdr.info(n)) : null;
+      const session = keep && !unused[n] ? await models.session(n, await herdr.info(n), alone(n)) : null;
       if (session) resume[n] = session; else delete resume[n];
       const undo = change();
       sync();
@@ -768,7 +816,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   for (const n of names) {
     const left = herdr.revived?.[n];
     if (!left || ["working", "blocked"].includes(left.state)) continue;
-    const session = unused[n] ? null : await herdr.info(n).then((i) => models.session(n, i), () => null);
+    const session = unused[n] ? null : await herdr.info(n).then((i) => models.session(n, i, alone(n)), () => null);
     if (session) resume[n] = session;
     launching.set(n, "queued");
     log(`${n}: back after a reboot${session ? `, going on with ${session}` : ""}`);

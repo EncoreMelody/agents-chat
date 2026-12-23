@@ -33,6 +33,10 @@ export const LAUNCH = {
   checkMs: 5000,  // 開起來後隔多久確認它還活著（型號打錯時，程式會馬上結束）
 };
 
+// ---- 同一位代理多開（agy、agy-2、agy-3…）----
+// 每多開一個，就多一個終端、多一份記憶體，額度也用得更快。
+export const MAX_SAME = 4; // 同一位代理最多同時有幾個（含原本那個）
+
 // ---- 送給代理的前情提要 ----
 export const CONTEXT = {
   maxMessages: 20,  // 最多附幾則還沒讀過的訊息

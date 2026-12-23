@@ -63,6 +63,18 @@ export class Router {
     return this.setMembers(id, room.members.filter((m) => m !== name));
   }
 
+  // A second session was closed for good. A room that had only this one gets the first one instead.
+  forget(name, instead) {
+    for (const r of Object.values(this.rooms)) {
+      if (!r.members.includes(name)) continue;
+      r.members = r.members.filter((m) => m !== name);
+      if (!r.members.length) r.members = [instead];
+    }
+    this.queue = this.queue.filter((q) => q.agent !== name);
+    for (const t of Object.values(this.threads)) t.held = t.held.filter((h) => h.agent !== name);
+    delete this.busy[name];
+  }
+
   room(id) {
     if (!Object.hasOwn(this.rooms, id)) throw new Error(`沒有這個房間：${id}`);
     return this.rooms[id];

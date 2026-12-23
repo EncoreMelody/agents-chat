@@ -30,7 +30,7 @@ export const CLIS = {
     shows: /^[ \t]*(\S[^·\n]*?)[ \t]+·[ \t]+[A-Z]:\\/gm,
     list: async () => JSON.parse(await shim("codex", "debug", "models")).models.filter((m) => m.visibility === "list").map((m) => ({ group: "OpenAI", id: m.slug, name: m.display_name, note: m.description })),
     argv: ({ run: r, args, model, session }) => [...r, ...(session ? ["resume", session] : []), ...(model ? ["-m", model] : []), ...args],
-    session: (info) => label(info) ?? "--last", // its folder is used by this agent only, and codex looks in the folder
+    session: (info, alone) => label(info) ?? (alone ? "--last" : null), // codex looks in the folder: with two of them there, the last one may be the other's
   },
   cline: {
     asks: /^[ \t]*◆/m, // "Do you trust the files in this folder?", with the cursor on Yes, while it reports "idle"
@@ -47,8 +47,9 @@ export const CLIS = {
       const { DatabaseSync } = await import("node:sqlite");
       const db = new DatabaseSync(join(homedir(), ".cline", "data", "db", "sessions.db"), { readOnly: true });
       try {
-        return db.prepare("select session_id from sessions where interactive = 1 and replace(lower(cwd), '\\', '/') = ? and started_at >= ? order by started_at limit 1")
-          .get(info.cwd.replaceAll("\\", "/").toLowerCase(), new Date(info.created_ms).toISOString())?.session_id ?? null;
+        const l = db.prepare("select session_id from sessions where interactive = 1 and replace(lower(cwd), '\\', '/') = ? and started_at >= ? order by started_at limit 2")
+          .all(info.cwd.replaceAll("\\", "/").toLowerCase(), new Date(info.created_ms).toISOString());
+        return l.length === 1 ? l[0].session_id : null; // two: one may belong to a second cline in this folder, so do not guess
       } finally { db.close(); }
     },
   },
@@ -111,7 +112,8 @@ export class Models {
     cli.prepare?.({ model, cwd });
     return cli.argv({ run: m.run, args: m.args ?? [], model, session });
   }
-  async session(name, info) {
-    try { const s = await this.cli(name)?.session(info); return s && /^[\w.-]{1,80}$/.test(s) ? s : null; } catch { return null; }
+  // alone: no second session of this agent was ever opened, so what lies in its folder is its own
+  async session(name, info, alone = true) {
+    try { const s = await this.cli(name)?.session(info, alone); return s && /^[\w.-]{1,80}$/.test(s) ? s : null; } catch { return null; }
   }
 }

@@ -25,7 +25,13 @@ export class Outbox {
     this.names = names;
     this.settleMs = settleMs;
     this.seen = new Map(); // path -> { size, mtime, since }
-    for (const n of names) for (const d of ["sent", "rejected"]) mkdirSync(join(root, n, d), { recursive: true });
+    for (const n of names) this.open(n);
+  }
+  open(name) { for (const d of ["sent", "rejected"]) mkdirSync(join(this.root, name, d), { recursive: true }); }
+  // A name that is used again: what an earlier one with this name left behind was not said by the new one.
+  clear(name) {
+    this.open(name);
+    for (const file of readdirSync(join(this.root, name))) if (/\.md$/i.test(file)) this.done({ name, file, path: join(this.root, name, file) }, "rejected");
   }
 
   // Files that stopped changing for settleMs. An empty file is still being written.
