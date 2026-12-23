@@ -119,6 +119,7 @@ function App() {
   const [side, setSide] = remember("agents-chat.side", true);
   const [over, setOver] = useState(false);
   const [sideWidth, setSideWidth] = remember("agents-chat.sidewidth", SIDE.start);
+  const [crewHeight, setCrewHeight] = remember("agents-chat.crewheight", null); // null: as high as the agents need
   const [naming, setNaming] = useState(null); // the room whose name is being changed
 
   const asking = agents.filter((a) => a.online && (a.attention || a.state === "blocked"));
@@ -157,7 +158,7 @@ function App() {
         {narrow && over && <div className="shade" onClick={() => setOver(false)} />}
         <Side open={narrow ? over : side} setOpen={narrow ? setOver : setSide} rooms={rooms} swept={swept} current={current} unread={unread} latest={latest}
           onRoom={go} onRename={(id) => { go(id); setNaming(id); }} width={narrow ? null : sideWidth} onBack={back} onAdd={() => { setAdding(!adding); setOver(false); }} onSetup={(who) => { setBackstage({ who }); setOver(false); }} onPast={(word) => { setPast({ word }); setOver(false); }}
-          agents={agents} bridge={s.bridge} asking={asking.length} onAsks={phone ? () => go(ASKS) : null} fail={fail} />
+          agents={agents} bridge={s.bridge} asking={asking.length} onAsks={phone ? () => go(ASKS) : null} crewHeight={crewHeight} setCrewHeight={setCrewHeight} fail={fail} />
         {!narrow && side && <Edge width={sideWidth} setWidth={setSideWidth} />}
       </div>
       <div className="page">
@@ -185,7 +186,7 @@ function App() {
         </div>
       </div>
       {backstage && <Backstage start={backstage.who} close={() => setBackstage(null)} fail={fail} />}
-      {past && <Past start={past.word} agents={agents} close={(id) => { setPast(null); if (id) go(id); }} />}
+      {past && <Past start={past.word} agents={agents} rooms={[...rooms, ...swept]} close={(id) => { setPast(null); if (id) go(id); }} />}
       {toast && <div className="toast" role="alert">{toast}</div>}
     </>);
 }

@@ -43,11 +43,11 @@ npm run build
 
 Other commands: `.\agents-chat.ps1 restart`, `stop`, `stop all` (agents too), `help`.
 
-An agent that was closed, or given a new conversation, can go back to an older one from "以前的對話" on the page, or from the command line: `sessions` lists the conversations with a number, `resume 3` puts number 3 back into its room. For Claude, agy and opencode this needs the hooks of [Agent Resume](https://github.com/dougcunha/herdr-mods) (agent-resume-app) or [Revive](https://github.com/dmazlum/herdr-revive); copying the mod folder is not enough. They are set when `hc get chat-claude` shows a value for `resume.session` or `revive.session`.
+An agent that was closed, or given a new conversation, can go back to an older one from "以前的對話" on the page, or from the command line: `sessions` lists the conversations with a number, `resume 3` puts number 3 back into its room. On the page, "別的房間…" puts it into another room, or a new one, instead. For Claude, agy and opencode this needs the hooks of [Agent Resume](https://github.com/dougcunha/herdr-mods) (agent-resume-app) or [Revive](https://github.com/dmazlum/herdr-revive); copying the mod folder is not enough. They are set when `hc get chat-claude` shows a value for `resume.session` or `revive.session`.
 
 If PowerShell refuses to run scripts, use `powershell -ExecutionPolicy Bypass -File .\agents-chat.ps1`.
 
-Then press `＋` next to the message box to start an agent, type `@`, pick it, and say hello. The first time, an agent may ask whether it trusts the `workspace` folder; answer on the page or in its terminal.
+Then press "叫起來" next to an agent in the left column to start it, type `@`, pick it, and say hello. The first time, an agent may ask whether it trusts the `workspace` folder; answer on the page or in its terminal.
 
 ## Settings
 

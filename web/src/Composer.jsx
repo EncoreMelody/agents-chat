@@ -2,7 +2,6 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { command } from "./bus.js";
 import { changeMention, findMentions, nameOf, openMention } from "./mentions.js";
 import { jam } from "./twins.js";
-import Remove from "./Remove.jsx";
 import { show, sizeWord, upload } from "./files.js";
 import { stateWord } from "./words.js";
 import Face from "./Face.jsx";
@@ -19,7 +18,6 @@ export default function Composer({ room, agents, reply, clearReply, fail, limits
   const [task, setTask] = useState(false);
   const [title, setTitle] = useState("");
   const [menu, setMenu] = useState(null); // { start, word, at }
-  const [plus, setPlus] = useState(false);
   const [busy, setBusy] = useState(false);
   const box = useRef(null);
   const caret = useRef(null);
@@ -143,10 +141,8 @@ export default function Composer({ room, agents, reply, clearReply, fail, limits
             title={room.members.includes(a.name) ? `點名 ${a.label}` : `${a.label} 不在這個房間，點名後會自動加入`}>
             <Face a={a} />@{nameOf(a)}{!room.members.includes(a.name) && <small>＋入房</small>}
           </button>))}
-        {!online.length && <span className="hint">目前沒有代理在場，按 ＋ 叫起來</span>}
-        <button type="button" className="plus" aria-expanded={plus} aria-label="叫代理起來或調整成員" title="叫代理起來" onClick={() => setPlus(!plus)}>＋</button>
+        {!online.length && <span className="hint">目前沒有代理在場，到左欄的「代理」叫起來</span>}
       </div>
-      {plus && <Roster room={room} agents={agents} fail={fail} close={() => setPlus(false)} />}
       {task && <input className="title" value={title} maxLength={120} placeholder="工作標題" aria-label="工作標題" onChange={(e) => setTitle(e.target.value)} />}
       {files.length > 0 && <div className="attached">
         {files.map((f) => (
@@ -183,32 +179,6 @@ export default function Composer({ room, agents, reply, clearReply, fail, limits
         </span>
         <label><input type="checkbox" checked={task} onChange={(e) => setTask(e.target.checked)} />派工</label>
       </div>
-    </div>
-  );
-}
-
-function Roster({ room, agents, fail, close }) {
-  const start = async (names) => { const r = await command({ do: "member.start", room: room.id, names }); if (!r.ok) fail(r.error); };
-  const more = async (of) => { const r = await command({ do: "member.add", room: room.id, of }); if (!r.ok) fail(r.error); };
-  const leave = async (name) => { const r = await command({ do: "room.kick", room: room.id, name }); if (!r.ok) fail(r.error); };
-  const can = agents.filter((a) => !(room.confidential && a.free));
-  const rest = can.filter((a) => !a.online && !a.launching);
-  return (
-    <div className="roster">
-      {agents.map((a) => {
-        const inside = room.members.includes(a.name);
-        const no = room.confidential && a.free;
-        return (<div key={a.name} className="who"><Face a={a} /><b style={{ color: a.color }}>{a.label}</b>
-          <small>{no ? "免費模型，不能進機密房間" : stateWord(a)}{inside ? " · 在房間" : ""}</small>
-          {!no && !a.online && !a.launching && <button type="button" onClick={() => start([a.name])}>叫起來</button>}
-          {!no && a.online && !inside && <button type="button" onClick={() => start([a.name])}>加入</button>}
-          {inside && <button type="button" className="quiet" disabled={room.members.length < 2 || room.working.includes(a.name)} onClick={() => leave(a.name)}>移出</button>}
-          {!no && !a.of && a.more && a.online && <button type="button" className="quiet" title={`再開一個 ${a.label}，加入這個房間。記憶分開，可以同時做不同的事`} onClick={() => more(a.name)}>多開一位</button>}
-          {a.of && !a.launching && <Remove a={a} fail={fail} />}
-        </div>);
-      })}
-      <div className="who end">{rest.length > 1 && <button type="button" onClick={() => start(rest.map((a) => a.name))}>全部叫起來（{rest.length} 位，一次開一位）</button>}
-        <button type="button" className="quiet" onClick={close}>收起</button></div>
     </div>
   );
 }

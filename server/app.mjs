@@ -775,26 +775,36 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       const now = Boolean(MEMBERS[e.agent] && herdr.terminals[e.agent] && !unused[e.agent] && (await idOf(e.agent)) === e.session);
       return {
         no: e.no, agent: e.agent, of: e.of, label: MEMBERS[e.agent]?.label ?? e.agent, last: e.last, now, gone: !now && await models.gone(e.of, e.session),
-        rooms: e.rooms.map(({ id, title, archived }) => ({ id, title, archived: Boolean(archived) })), said: e.said ? firstWords(e.said.body, 90) : null,
+        rooms: e.rooms.map(({ id, title, archived, confidential }) => ({ id, title, archived: Boolean(archived), confidential: Boolean(confidential) })), said: e.said ? firstWords(e.said.body, 90) : null,
       };
     })),
   });
   api["/api/sessions/resume"] = async (q, req) => {
-    const e = sessions.find((await body(req)).no);
+    // room: go on there instead of in its own room. title: in a new room of that name (confidential or not).
+    const want = await body(req);
+    const e = sessions.find(want.no);
     if (!e) throw new Error("沒有這個編號的對話");
     const { agent: n, of, session } = e;
     if (!Object.hasOwn(MEMBERS, of)) throw new Error(`設定檔裡已經沒有 ${of} 了`);
-    const room = e.rooms.map((r) => router.rooms[r]).find(Boolean) ?? null;
-    if (room) router.checkMembers([of], room.confidential);
+    const title = want.title == null ? null : text(want.title, "房間名稱", 60).replace(/\s+/g, " ");
+    if (title && want.room) throw new Error("房間只能選一間");
+    let room = title ? null : want.room ? router.room(text(want.room, "房間")) : e.rooms.map((r) => router.rooms[r]).find(Boolean) ?? null;
+    if (room || title) router.checkMembers([of], room ? room.confidential : Boolean(want.confidential));
     const live = Object.hasOwn(MEMBERS, n) && herdr.terminals[n];
-    const enter = () => {
+    const enter = () => { // only once nothing can go wrong any more: a failure must not leave an empty room behind
+      if (title) {
+        room = router.createRoom({ id: id("r"), title, members: [n], confidential: Boolean(want.confidential), now: Date.now() });
+        if (back[n]) back[n].where = room.id;
+        dirty = true;
+      }
       if (!room) return;
       if (room.archived) router.archive(room.id, false);
       if (!room.members.includes(n)) join_(room.id, [n]);
     };
-    const said = { name: n, label: MEMBERS[n]?.label ?? n, room: room?.title ?? null, roomId: room?.id ?? null, aside: null };
+    const said = { name: n, label: MEMBERS[n]?.label ?? n, aside: null };
+    const done = (more) => { enter(); return { ...said, room: room?.title ?? null, roomId: room?.id ?? null, ...more }; };
     if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再接");
-    if (live && !unused[n] && (await idOf(n)) === session) { enter(); return { ...said, already: true }; }
+    if (live && !unused[n] && (await idOf(n)) === session) return done({ already: true });
     if (await models.gone(of, session)) throw new Error(`對話 #${e.no} 的存檔已經不在了，接不回來。房間裡的紀錄還在`);
     if (live) {
       mayReopen(n);
@@ -819,9 +829,8 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     };
     if (live) await reopen(n, false, change);
     else { change(); delete launchError[n]; launching.set(n, "queued"); startNext(); dirty = true; }
-    enter();
     log(`${n}: the owner brought back conversation #${e.no} (${session})`);
-    return said;
+    return done();
   };
 
   // ---- the owner answers a terminal from the page ----

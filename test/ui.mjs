@@ -130,8 +130,8 @@ try {
   await room("斷線處理").getByText("Codex 離開房間").waitFor(); assert.equal(await room("斷線處理").locator(".member").count(), 1);
   assert.equal(await room("斷線處理").getByRole("button", { name: /移出房間/ }).count(), 0, "the last one stays");
   await page.evaluate(() => 0); await box("斷線處理").fill("@codex 回來"); await room("斷線處理").locator(".foot").getByText("會叫醒").waitFor(); await box("斷線處理").fill("");
-  await room("斷線處理").getByRole("button", { name: "叫代理起來或調整成員" }).click(); await room("斷線處理").locator(".who", { hasText: "Codex" }).getByRole("button", { name: "加入" }).click();
-  await room("斷線處理").getByRole("button", { name: "把 Codex 移出房間" }).waitFor(); await room("斷線處理").getByRole("button", { name: "叫代理起來或調整成員" }).click();
+  await side.locator(".places .row", { hasText: "斷線處理" }).click(); await side.getByRole("button", { name: "增加代理" }).click(); await side.locator(".crew > li", { hasText: "Codex" }).getByRole("button", { name: "加入" }).click();
+  await room("斷線處理").getByRole("button", { name: "把 Codex 移出房間" }).waitFor(); await side.getByRole("button", { name: "增加代理" }).click();
   // the edge of the column: drag, limits, keys, and it is remembered
   const edge = page.getByRole("separator", { name: "調整側欄寬度" }), wide = async () => Math.round((await side.boundingBox()).width);
   const drag = async (to) => { const b = await edge.boundingBox(); await page.mouse.move(b.x + 4, 400); await page.mouse.down(); await page.mouse.move(to, 400, { steps: 5 }); await page.mouse.up(); };
@@ -210,9 +210,9 @@ try {
   await room("通訊方式").getByText("好，就用事件").waitFor();
 
   // "+" wakes a sleeping agent up and puts it in the room
-  await room("通訊方式").getByRole("button", { name: "叫代理起來或調整成員" }).click();
+  await side.locator(".places .row", { hasText: "通訊方式" }).click(); await side.getByRole("button", { name: "增加代理" }).click();
   await page.screenshot({ path: join(shots, "3-plus.png") });
-  await room("通訊方式").locator(".who", { hasText: "opencode" }).getByRole("button", { name: "叫起來" }).click();
+  await side.locator(".crew > li", { hasText: "opencode" }).getByRole("button", { name: "叫起來" }).click(); await side.getByRole("button", { name: "完成" }).click();
   await room("通訊方式").locator(".pick", { hasText: "@opencode" }).waitFor();
   assert.ok(Object.values(x.app.router.rooms).find((r) => r.title === "通訊方式").members.includes("opencode"));
 

@@ -23,7 +23,7 @@ npm run build
 ```
 
 PowerShell 不讓你執行腳本時，改用 `powershell -ExecutionPolicy Bypass -File .\agents-chat.ps1`。
-打開網頁後，按輸入框上方的 `＋` 叫一位代理起來，再打 `@` 點名。代理第一次可能會問「是否信任 workspace 資料夾」，在網頁或它的終端回答就好。
+打開網頁後，在左欄的「代理」按「叫起來」，再打 `@` 點名。代理第一次可能會問「是否信任 workspace 資料夾」，在網頁或它的終端回答就好。
 
 只跟你這台電腦有關的設定，寫在 `config.local.mjs`（不會上傳），範本是 [config.local.example.mjs](config.local.example.mjs)。
 
@@ -42,17 +42,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\你的位置\agents-
 | 改完設定重開 | `chatroom restart`（代理不會被關，對話還在） |
 | 關閉橋接器 | `chatroom stop`；連代理一起關：`chatroom stop all` |
 | 點名 | 打 `@` 選人，或直接點輸入框上方的在場代理。**沒有 `@` 就只是留言，不會叫醒誰** |
-| 叫代理起來 | 輸入框上方的 `＋`，或左側欄的「叫起來」。一次開一位，間隔 10 秒 |
-| 同一位多開 | `＋` 面板的「多開一位」，會出現 `agy-2` 並加入這個房間，記憶和 `agy` 分開。用完按「收掉」。每位最多 4 個（`MAX_SAME`） |
+| 叫代理起來 | 左欄「代理」的「叫起來」。按「代理」旁邊的 `＋`，可以叫起來並加入目前的房間、移出、全部叫起來。一次開一位，間隔 10 秒 |
+| 同一位多開 | 左欄「代理」旁邊的 `＋`，再按「多開」，會出現 `agy-2` 並加入這個房間，記憶和 `agy` 分開。用完按「收掉」。每位最多 4 個（`MAX_SAME`） |
 | 派工 | 勾「派工」，寫標題和內容，剛好 `@` 一位。`RESULT.md` 有 `STATUS:` 行才算交卷 |
 | 給代理看檔案 | 迴紋針選檔、拖進房間，或 `Ctrl+V` 貼上。代理拿到的是這台電腦上的路徑 |
 | 看成果 | 點訊息下面的檔案小卡，右邊打開預覽；房間右上角「檔案」列出全部 |
 | 房間改名 | 房間列的「改名」，或在分頁、側欄的名稱上點兩下。Enter 存、Esc 取消 |
 | 移出房間 | 房間列上代理名字旁邊的 ×。它的終端不會關；再點名就回來。正在回這間的訊息、或只剩一位時不能移 |
-| 側欄寬度 | 拖曳側欄右緣，點兩下還原 |
+| 側欄寬度、代理區高度 | 拖曳側欄右緣，或「代理」上面那條線；點兩下還原。放不下時代理清單可以捲動 |
 | 清掉房間 | 房間右上角的掃把；對話保留，要開回來按左側欄「清掉的房間」 |
 | 換新對話 | 左側欄代理右邊的對話框圖示。關掉終端、從空白對話重開；之後只給它換新之後的訊息，和你按「回覆」指到的那一則 |
-| 接回以前的對話 | 左欄「代理」旁邊的「以前的對話」，按「接回」。也可以用指令：`chatroom sessions` 看編號，`chatroom resume 3` 接回它的房間。重開機、收掉、換過新對話之後都可以。Claude、agy、opencode 要先設好 [Agent Resume](https://github.com/dougcunha/herdr-mods)（agent-resume-app）或 [Revive](https://github.com/dmazlum/herdr-revive) 的掛鉤，只複製 mod 資料夾不夠；`hc get chat-claude` 看得到 `resume.session` 或 `revive.session` 有值就是好了 |
+| 接回以前的對話 | 左欄「代理」旁邊的「以前的對話」，按「接回」。也可以用指令：`chatroom sessions` 看編號，`chatroom resume 3` 接回它的房間。重開機、收掉、換過新對話之後都可以。「別的房間…」可以接到其他房間或新房間，記憶跟著走，原本的房間不變。Claude、agy、opencode 要先設好 [Agent Resume](https://github.com/dougcunha/herdr-mods)（agent-resume-app）或 [Revive](https://github.com/dmazlum/herdr-revive) 的掛鉤，只複製 mod 資料夾不夠；`hc get chat-claude` 看得到 `resume.session` 或 `revive.session` 有值就是好了 |
 | 一次看全部房間 | 分頁列最右邊的並排按鈕 |
 | 停下來 | 房間的「暫停」或左側欄下方的「全部暫停」：不再叫醒代理，正在做的不會中斷 |
 

@@ -48,10 +48,14 @@ try {
   await room.locator(".pick", { hasText: "@agy-2" }).click(); // click = take the name out again
   assert.equal(await box.inputValue(), "做丁"); await box.fill("");
 
-  // "+" panel: open one more, close it again
-  await room.getByRole("button", { name: "叫代理起來或調整成員" }).click();
-  const who = (t) => room.locator(".who").filter({ has: page.getByText(t, { exact: true }) });
+  // "+" above the agents: open one more, close it again
+  assert.equal(await room.getByRole("button", { name: "叫代理起來或調整成員" }).count(), 0); // it moved to the left column
+  const plus = side.getByRole("button", { name: "增加代理" });
+  await plus.click(); await side.getByText("調整「兩件事」的成員").waitFor();
+  const who = (t) => side.locator(".crew > li").filter({ has: page.getByText(t, { exact: true }) });
   assert.equal(await who("Hermes").getByRole("button", { name: "多開一位" }).count(), 0); // lives in a container
+  await who("Claude").getByRole("button", { name: "加入" }).click(); await until(() => members().includes("claude"));
+  await who("Claude").getByRole("button", { name: "移出" }).click(); await until(() => !members().includes("claude"));
   await who("agy").getByRole("button", { name: "多開一位" }).click();
   await who("agy-3").getByRole("button", { name: "收掉 agy-3" }).waitFor();
   await page.screenshot({ path: join(shots, "32-panel.png") });
@@ -59,6 +63,20 @@ try {
   await who("agy-3").getByRole("button", { name: "確定收掉" }).click();
   await who("agy-3").waitFor({ state: "detached" });
   assert.deepEqual(members(), ["agy", "agy-2"]);
+  await side.getByRole("button", { name: "完成" }).click(); assert.equal(await side.locator(".change").count(), 0);
+
+  // the height of the agents: drag the line, the list scrolls, it is still so after a reload, two clicks undo it
+  const crew = side.locator(".people"), grip = side.getByRole("separator", { name: "調整代理區高度" }), high = async () => Math.round((await crew.boundingBox()).height);
+  const first = await high(), g = await grip.boundingBox(), drag = async (dy) => { const b = await grip.boundingBox(); await page.mouse.move(b.x + 60, b.y + 4); await page.mouse.down(); await page.mouse.move(b.x + 60, b.y + 4 + dy, { steps: 4 }); await page.mouse.up(); };
+  await drag(first - 120);
+  const low = await high(); assert.ok(low < first && Math.abs(low - 120) < 8, `${first} -> ${low}`);
+  assert.ok(await side.locator(".crew").evaluate((e) => e.scrollHeight > e.clientHeight), "scrolls");
+  await page.screenshot({ path: join(shots, "32b-low.png") });
+  await drag(-2000); const top = await side.locator(".places").boundingBox(); assert.ok(top.height >= 100, `rooms keep ${top.height}`);
+  assert.ok(await side.locator("footer").isVisible());
+  const tall = await high(); await page.reload(); await room.waitFor(); assert.equal(await high(), tall);
+  await grip.focus(); await page.keyboard.press("ArrowDown"); assert.ok(await high() < tall);
+  await grip.dblclick(); assert.equal(await high(), first); assert.ok(g);
 
   // from the side column; what it said keeps its name and colour, also after a reload
   await side.getByRole("button", { name: "agy-2 換新對話或收掉" }).click();
@@ -95,6 +113,23 @@ try {
   await page.screenshot({ path: join(shots, "36-past.png") });
   await past.getByRole("searchbox").fill("沒有這種東西"); await past.getByText("沒有符合").waitFor(); await past.getByRole("searchbox").fill("agy-2");
   assert.equal(await past.getByRole("button", { name: /^接回/ }).count(), 1);
+  // another room, or a new one, instead of its own
+  await one.getByRole("button", { name: /別的房間/ }).click();
+  const where = one.getByRole("form"); await where.getByRole("button", { name: "接到這裡" }).waitFor();
+  assert.ok(await where.getByRole("button", { name: "接到這裡" }).isDisabled(), "a new room needs a name");
+  await where.getByRole("textbox", { name: "新房間的名稱" }).fill("延長賽");
+  await page.screenshot({ path: join(shots, "36b-where.png") });
+  await where.getByRole("button", { name: "接到這裡" }).click(); await past.waitFor({ state: "detached" });
+  await page.getByRole("region", { name: "延長賽" }).getByText(/agy-2 接回了對話/).waitFor();
+  await until(() => x.herdr.terminals["agy-2"]); await sleep(400);
+  assert.ok(x.app.router.rooms[id].archived, "its old room stays as it was");
+  await side.getByRole("button", { name: "以前的對話" }).click(); await one.getByText("現在就是這段").waitFor();
+  await one.getByRole("button", { name: /別的房間/ }).click(); await one.getByRole("form").getByRole("combobox").selectOption({ label: "兩件事（已清掉，會開回來）" });
+  await one.getByRole("form").getByRole("button", { name: "加入" }).click(); await past.waitFor({ state: "detached" });
+  await room.waitFor(); assert.ok(!x.app.router.rooms[id].archived);
+  assert.ok((await x.app.commands["member.remove"]({ name: "agy-2" })) === undefined);
+  await x.app.commands["room.archive"]({ room: id, archived: true });
+  await side.getByRole("button", { name: "以前的對話" }).click(); await past.getByRole("searchbox").fill("agy-2");
   await one.getByRole("button", { name: /^接回/ }).click();
   await past.waitFor({ state: "detached" });
   await room.getByText(/agy-2 接回了對話/).waitFor();

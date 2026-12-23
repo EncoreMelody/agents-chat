@@ -158,3 +158,34 @@ test("收掉的分身也接得回來，名字和房間都一樣；滿了會說",
   await p.cmd({ do: "member.remove", name: "agy-2" }); x.herdr.agents["agy-5"] = async () => {};
   assert.match(await bring(1), /agy-2 回到/);
 });
+
+test("接到指定的房間或新房間：記憶跟著走，原本的房間不動，失敗不留下空房間", async (t) => {
+  const got = [];
+  const { x, p, api, say, msgs, settled } = await setup(t, { agy: ({ text, write }) => { got.push(text); write("", `第 ${got.length} 句`); }, claude: ({ write }) => write("", "好") });
+  const make = async (title, members, confidential) => (await p.cmd({ do: "room.create", title, members, confidential })).room;
+  const old = await make("舊房間", ["agy"]), other = await make("別的房間", ["claude"]), secret = await make("機密", ["claude"], true);
+  const to = (no, where) => api("/api/sessions/resume", { no, ...where }), rooms = () => Object.keys(x.app.router.rooms).length;
+  await say(old, "agy", "寶劍在井底"); await until(() => x.app.sessions.find(1));
+  await say(other, "claude", "這裡先聊過別的");
+  await api("/api/renew", { name: "agy" }); await settled("agy"); await say(old, "agy", "查天氣"); await until(() => x.app.sessions.find(3));
+
+  // nothing is left behind by one that cannot work
+  const n = rooms();
+  assert.match((await to(1, { room: "__proto__" })).error, /./); assert.match((await to(1, { room: "r-none" })).error, /./);
+  assert.match((await to(1, { title: "  " })).error, /房間名稱不能空白/); assert.match((await to(1, { title: "甲", room: other })).error, /只能選一間/);
+  const { task } = await p.cmd({ do: "task", room: old, to: "agy", title: "丙", text: "做丙" }); await until(() => !x.app.router.queued("agy") && !x.app.router.busy.agy);
+  assert.match((await to(1, { title: "新的" })).error, /還沒交卷/); await p.cmd({ do: "task.cancel", task });
+  assert.equal(rooms(), n);
+
+  const r = await to(1, { room: other }); await settled("agy");
+  assert.deepEqual([r.ok, r.roomId, r.room], [true, other, "別的房間"]); assert.equal(x.herdr.argvs.at(-1).at(-2), "-s");
+  await until(() => msgs(other).some((m) => /接回了對話 #1/.test(m.body))); assert.ok(!msgs(old).some((m) => /接回了對話 #1/.test(m.body)));
+  assert.deepEqual(x.app.router.rooms[other].members, ["claude", "agy"]); assert.deepEqual(x.app.router.rooms[old].members, ["agy"]);
+  await say(other, "agy", "繼續"); assert.ok(got.at(-1).includes("這裡先聊過別的"), "gets what was said in the room it is new in"); assert.ok(!got.at(-1).includes("查天氣"));
+
+  const now = await to(1, { title: "新 房間" }); // it is in this conversation already: only the room is new
+  assert.deepEqual([now.ok, now.already, now.room], [true, true, "新 房間"]); assert.deepEqual(x.app.router.rooms[now.roomId].members, ["agy"]);
+  const last = await to(3, { title: "密室", confidential: true }); await settled("agy");
+  assert.equal(x.app.router.rooms[last.roomId].confidential, true); await until(() => msgs(last.roomId).some((m) => /接回了對話 #3/.test(m.body)));
+  assert.ok((await api("/api/sessions")).sessions.every((e) => e.rooms.every((q) => typeof q.confidential === "boolean"))); assert.ok(secret);
+});
