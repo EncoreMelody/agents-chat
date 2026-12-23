@@ -62,5 +62,5 @@ if (-not $NoBrowser) {
     if ($want) { $exe = Get-Item $want -ErrorAction SilentlyContinue | Sort-Object { [regex]::Replace($_.FullName, '\d+', { $args[0].Value.PadLeft(8, '0') }) } | Select-Object -Last 1 }
     if (-not $exe) { Write-Host "browser.local.txt: nothing found at '$want', using the default browser" }
   }
-  if ($exe) { Start-Process $exe.FullName -ArgumentList '--no-first-run', '--no-default-browser-check', $url } else { Start-Process $url }
+  if ($exe) { Start-Process $exe.FullName -ArgumentList '--no-first-run', '--no-default-browser-check', '--enable-automation', '--disable-infobars', "--app=$url" } else { Start-Process $url }
 }
