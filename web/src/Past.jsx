@@ -1,12 +1,16 @@
 // "以前的對話": every conversation an agent had, and the buttons that bring one back: to its room, to another one, or to a new one.
 import React, { useEffect, useRef, useState } from "react";
 import Face from "./Face.jsx";
-import { bringBack, bringCopy, outsideTalks, pastTalks } from "./files.js";
+import { bringBack, bringIn, outsideTalks, pastTalks } from "./files.js";
 import { speaker } from "./twins.js";
 
 // ===== can be changed =====
 const INTRO = "接回後，那位代理會記得當時聊的內容，回到原本的房間繼續，也可以選別的房間。它現在那段會先收著，也能從這裡換回來。";
-const INTRO_COPY = "這裡是你在群聊以外跟代理聊過的對話。接進來的是副本，帶著同樣的記憶；原本那段不會動，兩邊之後各聊各的。";
+const INTRO_COPY = "這裡是你在群聊以外跟代理聊過的對話。「繼續」就是原本那段：還開著就直接接上它的終端，關掉了就在群聊裡開回來。「接副本」帶著同樣的記憶另開一份，原本那段不會動。";
+const LINK = "直接接上它現在的終端：在房間 @ 它，話會進終端；";
+const BOTH = "之後你在終端打的字和它的回答，也會出現在房間。";
+const ONE_WAY = "這種代理還不能反過來同步，在終端打的字不會出現在房間。";
+const MOVE = "會把原本這段搬進群聊。之後別在其他終端再開它，不然兩邊的內容會混在一起。";
 const PRIVATE = "它記得那段對話的全部內容，可能在房間裡說出來，房間裡的其他代理（包括免費模型）都看得到。";
 const SHOW = 60; // how many of those are listed at once
 const BIG = 150000; // tokens: from here on the page says that a copy is expensive
@@ -37,10 +41,10 @@ function Where({ e, rooms, free, busy, go, cancel }) {
         <option value={NEW}>＋ 開新房間…</option></select>
       {to === NEW && <><input type="text" autoFocus value={title} maxLength={60} placeholder="新房間的名稱" aria-label="新房間的名稱" onChange={(ev) => setTitle(ev.target.value)} />
         {!free && <label><input type="checkbox" checked={secret} onChange={(ev) => setSecret(ev.target.checked)} />機密</label>}</>}
-      <button className="send" disabled={busy || (to === NEW && !title.trim())}>{busy ? "正在接…" : e.now ? (leave && inside.length ? "搬過去" : "加入") : e.no ? "接到這裡" : "接副本進來"}</button>
+      <button className="send" disabled={busy || (to === NEW && !title.trim())}>{busy ? "正在接…" : e.now ? (leave && inside.length ? "搬過去" : "加入") : e.no ? "接到這裡" : e.go ? (e.open ? "接上終端" : "在這裡繼續") : "接副本進來"}</button>
       <button type="button" className="quiet" disabled={busy} onClick={cancel}>取消</button>
       {inside.length > 0 && <label className="wide"><input type="checkbox" checked={leave} onChange={(ev) => setLeave(ev.target.checked)} />同時離開{inside.map((r) => `「${r.title}」`).join("")}</label>}
-      {!e.no && <p className="wrong">{PRIVATE}{e.tokens > BIG && `這段很長（約 ${wan(e.tokens)}），第一次回答要整段重讀，會用掉不少額度。`}</p>}
+      {!e.no && <p className="wrong">{e.go && (e.open ? LINK + (e.both ? BOTH : ONE_WAY) : MOVE)}{PRIVATE}{e.tokens > BIG && !(e.go && e.open) && `這段很長（約 ${wan(e.tokens)}），第一次回答要整段重讀，會用掉不少額度。`}</p>}
       {from && open && <p className="wrong">這段聊過機密房間「{from.title}」的內容。接到一般房間後，它可能會說出來，免費模型也看得到。</p>}
     </form>);
 }
@@ -49,13 +53,13 @@ function Where({ e, rooms, free, busy, go, cancel }) {
 function Outside({ rooms, agents, close }) {
   const [all, setAll] = useState(null);
   const [word, setWord] = useState("");
-  const [asking, setAsking] = useState(null);
+  const [asking, setAsking] = useState(null); // { id, go }
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   useEffect(() => { outsideTalks().then(setAll, (e) => { setAll([]); setNote(e.message); }); }, []);
   const go = async (e, where) => {
     setBusy(true); setNote("");
-    try { close((await bringCopy(e.of, e.id, where)).roomId); } catch (x) { setNote(`沒有接進來：${x.message}`); setBusy(false); }
+    try { close((await bringIn(e.of, e.id, asking.go, where)).roomId); } catch (x) { setNote(`沒有接進來：${x.message}`); setBusy(false); }
   };
   const w = word.trim().toLowerCase();
   const found = (all ?? []).filter((e) => !w || [e.title, e.folder, ...e.dirs, e.id, e.of, speaker(agents, e.of)?.label].some((t) => t?.toLowerCase().includes(w)));
@@ -68,10 +72,11 @@ function Outside({ rooms, agents, close }) {
         <Face a={speaker(agents, e.of) ?? { name: e.of, online: false }} />
         <div><header><b>{e.title ?? "沒有標題"}</b><small>{when(e.last)}</small></header>
           <small title={[e.folder, ...e.dirs].join("\n")}>{speaker(agents, e.of)?.label ?? e.of}・{e.folder}{e.dirs.length > 0 && ` 等 ${e.dirs.length + 1} 個資料夾`}{e.tokens ? `・約 ${wan(e.tokens)}` : e.steps ? `・${e.steps} 步` : ""}</small></div>
-        {e.active && <small className="here" title="剛剛還有人在用。副本只會有到現在為止的內容">使用中</small>}
+        {e.open ? <small className="here" title="按「繼續」會直接接上那個終端">開在別的終端</small> : e.active && <small className="here" title="剛剛還有人在用">剛用過</small>}
         {e.lost ? <small title="它原本的資料夾不在了">資料夾不在了</small>
-          : <button type="button" className="quiet" disabled={busy} aria-expanded={asking === e.id} onClick={() => setAsking(asking === e.id ? null : e.id)}>接副本…</button>}
-        {asking === e.id && <Where e={{ ...e, rooms: [] }} rooms={rooms} free={speaker(agents, e.of)?.free} busy={busy} go={(v) => go(e, v)} cancel={() => setAsking(null)} />}
+          : [[true, "繼續…"], [false, "接副本…"]].map(([way, name]) => { const now = asking?.id === e.id && asking.go === way;
+            return <button type="button" key={name} className="quiet" disabled={busy} aria-expanded={now} onClick={() => setAsking(now ? null : { id: e.id, go: way })}>{name}</button>; })}
+        {asking?.id === e.id && <Where e={{ ...e, rooms: [], go: asking.go }} rooms={rooms} free={speaker(agents, e.of)?.free} busy={busy} go={(v) => go(e, v)} cancel={() => setAsking(null)} />}
       </li>)}
       {found.length > SHOW && <li className="none">還有 {found.length - SHOW} 段更早的，打字可以縮小範圍。</li>}
       {!all && <li className="none">正在找…</li>}

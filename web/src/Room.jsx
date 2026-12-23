@@ -44,7 +44,7 @@ const Message = React.memo(function Message({ m, agents, onReply, onSay }) {
       <header><b>{m.from === "owner" ? "主人" : who?.label ?? m.from}</b>{who?.title && <span className="role">{who.title}</span>}
         {m.mentions?.length > 0 && <span className="to">→ {m.mentions.map((x) => (x === "owner" ? "主人" : x)).join("、")}</span>}
         {m.type === "request" && <span className="tag">派工</span>}{m.type === "result" && <span className="tag">交卷</span>}
-        <time>{clock(m.ts)}</time><button type="button" className="quiet reply" onClick={() => onReply(m)}>回覆</button></header>
+        {m.via === "terminal" && <span className="tag" title="直接在它的終端裡說的">終端</span>}<time>{clock(m.ts)}</time><button type="button" className="quiet reply" onClick={() => onReply(m)}>回覆</button></header>
       <FilesHere.Provider value={m.files ?? NONE}>
         {parts.map((p, i) => (p.card != null ? <Card key={i} code={p.card} onSay={(t) => onSay(m, t)} /> : <Markdown key={i} text={p.text} agents={agents} />))}
       </FilesHere.Provider>
@@ -106,7 +106,7 @@ export default function Room({ onRename, room, messages, agents, tasks, fail, li
         <button type="button" className="quiet" aria-pressed={room.paused} onClick={() => run({ do: "room.pause", room: room.id, paused: !room.paused })}>{room.paused ? "繼續房間" : "暫停"}</button>
         <button type="button" className="quiet broom" aria-label="清掉這個房間" disabled={working.length > 0} title={working.length ? "還有代理在做事，做完才能清" : "清掉這個房間。對話會保留，可以從左邊「清掉的房間」開回來"} onClick={() => run({ do: "room.archive", room: room.id, archived: true })}><Icon name="brush-cleaning" /></button>
         <p>{room.confidential && <span className="tag">機密</span>}{room.members.map((n) => { const a = agents.find((x) => x.name === n), label = a?.label ?? n; const busy = room.working.includes(n);
-          return <span className="member" key={n} style={{ color: a?.color }} title={a?.copy ? `「${a.copy}」的副本` : undefined}>{label}{<button type="button" aria-label={`把 ${label} 移出房間`} disabled={busy} title={busy ? "它正在回這個房間的訊息，做完才能移出" : `把 ${label} 移出房間。之後再 @ 它就會自動回來`} onClick={() => run({ do: "room.kick", room: room.id, name: n })}>×</button>}</span>; })}</p>
+          return <span className="member" key={n} style={{ color: a?.color }} title={a?.copy ? `「${a.copy}」的副本` : a?.linked ? `接著「${a.linked}」的終端` : undefined}>{label}{<button type="button" aria-label={`把 ${label} 移出房間`} disabled={busy} title={busy ? "它正在回這個房間的訊息，做完才能移出" : `把 ${label} 移出房間。之後再 @ 它就會自動回來`} onClick={() => run({ do: "room.kick", room: room.id, name: n })}>×</button>}</span>; })}</p>
       </header>
       {shelf && files.length > 0 && <div className="shelf"><FileCards files={files} list agents={agents} /></div>}
       {room.paused && <div className="banner">已暫停：訊息照收，不會叫醒任何人</div>}

@@ -14,7 +14,7 @@ const x = await boot({ agy: say("一號做完了"), "agy-2": say("二號做完�
 const OLD = "11111111-2222-4333-8444-555555555555";
 const talk = { id: OLD, title: "修船筆記", cwd: x.dir, tokens: 364000, dirs: ["D:/dock"], last: new Date().toISOString() };
 x.config.CLIS.claude = { ...x.config.CLIS.claude };
-x.config.CLIS.claude.outside = { list: async () => [talk], find: async (i) => (i === OLD ? talk : null) };
+x.config.CLIS.claude.outside = { isOpen: async () => talk.open !== false, list: async () => [talk], find: async (i) => (i === OLD ? talk : null) };
 const browser = await openBrowser();
 let failed = null;
 try {
@@ -150,13 +150,17 @@ try {
 
   // from outside the chat: a copy into a new room
   await side.getByRole("button", { name: "以前的對話" }).click(); await past.getByRole("button", { name: "群聊以外的" }).click();
-  const far = past.getByRole("listitem", { name: "修船筆記" }); await far.getByText("約 36 萬 token").waitFor(); await far.getByText("使用中").waitFor();
+  const far = past.getByRole("listitem", { name: "修船筆記" }); await far.getByText("約 36 萬 token").waitFor(); await far.getByText("開在別的終端").waitFor(); await far.getByRole("button", { name: "繼續…" }).click(); await far.getByRole("button", { name: "接上終端" }).waitFor(); await far.getByRole("button", { name: "繼續…" }).click();
   await far.getByRole("button", { name: "接副本…" }).click(); await far.getByText("這段很長").waitFor();
   await far.getByRole("combobox").selectOption("+"); await far.getByRole("textbox", { name: "新房間的名稱" }).fill("船塢");
   await page.screenshot({ path: join(shots, "39-outside.png") });
   await far.getByRole("button", { name: "接副本進來" }).click(); await past.waitFor({ state: "detached" });
   await page.getByRole("region", { name: "船塢" }).getByText(/帶著「修船筆記」的記憶進來了/).waitFor();
   await page.screenshot({ path: join(shots, "40-copy.png") });
+  talk.open = false; await x.app.commands["room.archive"]({ room: Object.values(x.app.router.rooms).find((r) => r.title === "船塢").id, archived: true });
+  await side.getByRole("button", { name: "以前的對話" }).click(); await past.getByRole("button", { name: "群聊以外的" }).click();
+  await far.getByRole("button", { name: "繼續…" }).click(); await far.getByText("會把原本這段搬進群聊").waitFor(); await far.getByRole("button", { name: "在這裡繼續" }).waitFor();
+  await page.screenshot({ path: join(shots, "41-go-on.png") }); await page.keyboard.press("Escape");
   assert.deepEqual(errors, []);
   console.log("UI twins OK", shots);
 } catch (e) { failed = e; for (const p of browser.contexts().flatMap((c) => c.pages())) await p.screenshot({ path: join(shots, "failed-twins.png") }).catch(() => {}); }

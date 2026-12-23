@@ -141,6 +141,13 @@ export class Models {
   async home(name, id) {
     try { const e = id ? await this.cli(name)?.outside?.find(id) : null; return e?.cwd && existsSync(e.cwd) ? e : null; } catch { return null; }
   }
+  // Is it open in another terminal? When its program does not tell, we do not stand in the way.
+  async open(name, id) { try { return Boolean(await this.cli(name)?.outside?.isOpen?.(id)); } catch { return false; } }
+  // Does this terminal (from "hc get") have that conversation open?
+  async shows(name, id, info) {
+    const cli = this.cli(name), pid = await cli.outside.pid?.(id);
+    return pid !== undefined ? pid !== null && info.foreground?.pid === pid : (await this.session(name, info, false)) === id;
+  }
   // The id of a copy that is on the disk already, or null: the program makes it when it starts.
   async copy(name, e) {
     const cli = this.cli(name);

@@ -60,6 +60,8 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   // Before the router: it drops everybody it does not know from the rooms.
   for (const [n, of] of Object.entries(saved.twins ?? {})) if (Object.hasOwn(MEMBERS, of) && !Object.hasOwn(MEMBERS, n)) addTwin(MEMBERS, names, of, n);
   const forks = saved.forks ?? {}; // agent -> { from, id, cwd, title, told }: it is in a copy of a conversation from outside the chat
+  const links = saved.links ?? {}; // agent -> { address, pid, created, id, title, at, state, told }: it is a terminal of the owner, open since before
+  for (const [n, l] of Object.entries(links)) if (Object.hasOwn(MEMBERS, n)) herdr.link(n, l); else delete links[n];
   const mixed = saved.mixed ?? {}; // agent -> true: a second session of it was opened once, see Models.session
   const prompts = new Prompts({ path: join(DATA_DIR, "prompts.json"), root: ROOT, lengths: LENGTHS });
   const personas = new Personas({ path: join(DATA_DIR, "personas.json"), names, lengths: Object.keys(LENGTHS), start: START_LENGTH, say: (l) => prompts.text(`length-${l}`), parent: (n) => MEMBERS[n]?.of });
@@ -133,7 +135,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     return {
       name: n, of: MEMBERS[n].of ?? null, more: canAdd(n), title: personas.get(n).title, label: MEMBERS[n].label, color: MEMBERS[n].color, icon: MEMBERS[n].icon ?? "agent", free: MEMBERS[n].free,
       online: Boolean(t), terminal: t ? `${t.name}（${t.address}）` : null, state: t?.state ?? "offline", kind: t?.kind ?? null,
-      room: b?.room ?? null, stuck: Boolean(b && t && now - b.at > LIMITS.noStartMs && t.state !== "working"), queued: router.queued(n), launching: launching.get(n) ?? (switching.has(n) ? "starting" : null), launchError: launchError[n] ?? null, copy: forks[n]?.title ?? null, attention: Boolean(attention[n]) || silent(n), silent: silent(n) && !attention[n],
+      room: b?.room ?? null, stuck: Boolean(b && t && now - b.at > LIMITS.noStartMs && t.state !== "working"), queued: router.queued(n), launching: launching.get(n) ?? (switching.has(n) ? "starting" : null), launchError: launchError[n] ?? null, copy: forks[n]?.title ?? null, linked: links[n]?.title ?? null, attention: Boolean(attention[n]) || silent(n), silent: silent(n) && !attention[n],
       wakesLastHour: (wakeLog[n] ?? []).filter((x) => now - x < 3600_000).length,
     };
   };
@@ -164,7 +166,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (!dirty) return;
     // A failed save must not stop the bridge: it stays "dirty", so the next tick tries again.
     try {
-      store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, on, lost, forks, mixed, twins: savedTwins(MEMBERS), pending: pending() });
+      store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, on, lost, forks, links, mixed, twins: savedTwins(MEMBERS), pending: pending() });
       dirty = false;
       if (saveFailed) log("state.json: saved again");
       saveFailed = false;
@@ -175,13 +177,13 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   }
 
   // ---- messages ----
-  function post({ room, from, to = [], body, type = "message", reply_to = null, thread = null, task = null, files: given = [] }) {
+  function post({ room, from, to = [], body, via = null, type = "message", reply_to = null, thread = null, task = null, files: given = [] }) {
     const at = Date.now();
-    const msg = { protocol: "agents-chat/1", msg_id: id("m"), room, from, to, type, in_reply_to: reply_to, thread_id: thread, ts: iso(at), body, ...(task && { task }) };
+    const msg = { protocol: "agents-chat/1", msg_id: id("m"), room, from, to, type, in_reply_to: reply_to, thread_id: thread, ts: iso(at), body, ...(via && { via }), ...(task && { task }) };
     if (from !== "system") { const f = filesOf(body, given); if (f.length) msg.files = f; }
     let result = { notices: [], mentions: [] };
-    if (from === "system") {
-      msg.thread_id = thread;
+    if (from === "system" || via) { // what was said in a terminal is only shown: it wakes nobody and answers nothing
+      msg.thread_id = thread ?? (via ? msg.msg_id : null);
     } else {
       result = router.accept({ id: msg.msg_id, room, from, to, thread, at });
       Object.assign(msg, { thread_id: result.thread, hop: result.handoffs, mentions: result.mentions });
@@ -198,6 +200,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (models.cli(n)?.named) return talks[n] ?? SESSION;
     const info = await herdr.info(n).catch(() => null);
     const id = (info && await models.session(n, info, alone(n))) ?? on[n] ?? null;
+    if (links[n]) return links[n].id;
     return forks[n] && id === forks[n].from ? forks[n].id : id; // never the original: that one belongs to somebody else
   }
   async function remember(n, room, at) {
@@ -250,7 +253,9 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   const isCopy = (n) => (forks[n] && !forks[n].told ? `\n\nIMPORTANT, new situation: you are a COPY of the conversation "${forks[n].title}". The original goes on elsewhere, without you, and may still be working.
 - Do not continue its unfinished tasks, plans or background jobs, and do not change files for them. Only do what the owner asks for in this chat.
 - You keep its memory. Do not bring up private or confidential things from it by yourself: others in the room read your answers.
-- What you know about files may be old: look again before you rely on it.` : "");
+- What you know about files may be old: look again before you rely on it.` : links[n] && !links[n].told ? `\n\nNEW: the owner connected this terminal to the chat. You are the same conversation as before, now also reachable from this room.
+- Answer chat messages as described here. What the owner types in the terminal, and your last answer to it, is shown in the room by itself: do not repeat it.
+- Others in the room read it too. Do not bring up private or confidential things by yourself.` : "");
 
   // What the agent reads. BOM on purpose: PowerShell 5.1 inside some agents misreads plain UTF-8.
   function writeInbox(wake, wakeId) {
@@ -305,6 +310,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       await herdr.send(wake.agent, prompts.fill("line", { inbox: path, reply, rules: RULES }), wakeId);
       rulesSeen[wake.agent] = edition;
       if (forks[wake.agent]) forks[wake.agent].told = true;
+      if (links[wake.agent]) links[wake.agent].told = true;
       dirty = true;
       busy.sent = true;
       delete attention[wake.agent];
@@ -443,12 +449,41 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     return t.state === "idle" || t.state === "done";
   };
 
+  // ---- terminals of the owner that take part ----
+  const following = new Set();
+  async function follow(n, now) {
+    const l = links[n];
+    if (following.has(n) || !herdr.reachable) return;
+    following.add(n);
+    try {
+      const read = models.cli(n)?.outside?.since;
+      if (read) {
+        const now_ = await models.cli(n).outside.current?.(l.pid);
+        if (now_ && now_ !== l.id) Object.assign(l, { id: now_, at: 0, state: {} });
+        const v = await models.cli(n).outside.since(l.id, l.at, l.state);
+        if (links[n] !== l) return;
+        if (v.at !== l.at) { l.at = v.at; l.state = v.state; dirty = true; }
+        const room = others(n)[0]; // out of every room: nothing is shown anywhere
+        for (const s of room ? v.said : []) post({ room: room.id, from: s.from === "owner" ? OWNER : n, via: "terminal", body: s.body.length > MAX_TEXT ? `${s.body.slice(0, MAX_TEXT - 30)}\n…（太長，其餘在終端）` : s.body });
+      }
+      if (herdr.terminals[n]) { delete l.gone; return; }
+      l.gone ??= now;
+      if (now - l.gone < LIMITS.settleMs * 10) return;
+      disconnect(n);
+      resume[n] = l.id;
+      if (router.busy[n]) router.release(n);
+      for (const r of others(n)) notice(r.id, `${MEMBERS[n].label} 的終端關掉了，或裡面換了程式。記憶還在：按左邊的「叫起來」，它會在群聊裡接著聊`);
+    } catch (e) { log(`${n}: its terminal could not be followed: ${e.message}`); } finally { following.delete(n); }
+  }
+  function disconnect(n) { herdr.unlink(n); delete links[n]; dirty = true; sync(); }
+
   function tick() {
     const now = Date.now();
     try {
       collectPosts(now);
       collectResults(now);
       watchTurns(now);
+      for (const n of Object.keys(links)) follow(n, now);
       const { wakes, notices } = router.due(now, canWake);
       for (const n of notices) notice(n.room, n.text);
       for (const w of wakes) deliver(w);
@@ -629,15 +664,16 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const { of, label } = MEMBERS[n];
     if (!of) throw new Error("這位是設定檔裡的成員，不能收掉");
     if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再收");
-    if (router.busy[n] || herdr.terminals[n]?.state === "working") throw new Error("它正在忙，等它做完再收");
+    if (router.busy[n] || (herdr.terminals[n]?.state === "working" && !links[n])) throw new Error("它正在忙，等它做完再收");
     const job = Object.values(tasks).find((t) => t.to === n && t.state === "open");
     if (job) throw new Error(`它還沒交卷：「${job.title}」。等它交卷，或先按「不追蹤了」`);
     const waiting = router.queued(n);
+    const linked = Boolean(links[n]);
     if (waiting && !silent(n)) throw new Error("還有訊息在等它，等它回完再收"); // a silent one would never answer them
     switching.add(n);
     let no;
-    try { no = await aside(n); await herdr.close(n); } finally { switching.delete(n); }
-    for (const r of Object.values(router.rooms)) if (!r.archived && r.members.includes(n)) notice(r.id, `主人收掉了 ${label}。${waiting ? `它沒回報狀態，還在等它的 ${waiting} 則訊息一起取消。` : ""}${howBack(no).replace("換回去", "接回這段對話")}`);
+    try { no = await aside(n); if (linked) disconnect(n); else await herdr.close(n); } finally { switching.delete(n); }
+    for (const r of Object.values(router.rooms)) if (!r.archived && r.members.includes(n)) notice(r.id, linked ? `主人中斷了 ${label} 的連線。它的終端沒有關，在那邊還能繼續聊。${howBack(no).replace("換回去", "再接上")}` : `主人收掉了 ${label}。${waiting ? `它沒回報狀態，還在等它的 ${waiting} 則訊息一起取消。` : ""}${howBack(no).replace("換回去", "接回這段對話")}`);
     router.forget(n, of);
     for (const o of [resume, fresh, blank, unused, talks, on, lost, forks, rulesSeen, attention, hold, launchError, wakeLog]) delete o[n];
     personas.forget(n);
@@ -757,6 +793,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   };
   const alone = (n) => !mixed[MEMBERS[n].of ?? n];
   function mayReopen(n) {
+    if (links[n]) throw new Error("這是你自己的終端，請直接在那邊換模型或開新對話");
     if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再換");
     const t = herdr.terminals[n];
     if (t && (router.busy[n] || !(silent(n) || ["idle", "done", "error"].includes(t.state)))) throw new Error("它正在忙，等它做完再換");
@@ -840,16 +877,40 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     };
   }
 
-  // ---- conversations from outside the chat: a copy of one comes in, the original stays as it is ----
+  // ---- conversations from outside the chat: one moves in (want.go), or a copy of it comes in and the original stays as it is ----
   const bases = () => names.filter((n) => !MEMBERS[n].of && models.cli(n)?.outside);
   const ACTIVE_MS = 3 * 60000; // written to just now: somebody is working in it
   api["/api/outside"] = async () => {
-    const known = new Set([...sessions.list().map((e) => e.session), ...Object.values(forks).map((f) => f.id)]);
+    const known = new Set([...sessions.list().map((e) => e.session), ...Object.values(forks).map((f) => f.id), ...Object.values(on)]);
     const read = (of) => models.cli(of).outside.list().catch((e) => { log(`${of}: its own conversations cannot be read: ${e.message}`); return []; }); // one must not hide the others
-    const all = await Promise.all(bases().map(async (of) => (await read(of)).filter((e) => !known.has(e.id))
-      .map((e) => ({ of, id: e.id, title: e.title, folder: e.cwd, last: e.last, tokens: e.tokens ?? null, steps: e.steps ?? null, dirs: e.dirs ?? [], active: Date.now() - Date.parse(e.last) < ACTIVE_MS, lost: !existsSync(e.cwd) }))));
+    const all = await Promise.all(bases().map(async (of) => Promise.all((await read(of)).filter((e) => !known.has(e.id))
+      .map(async (e) => ({ open: await models.open(of, e.id), both: Boolean(models.cli(of).outside.since), of, id: e.id, title: e.title, folder: e.cwd, last: e.last, tokens: e.tokens ?? null, steps: e.steps ?? null, dirs: e.dirs ?? [], active: Date.now() - Date.parse(e.last) < ACTIVE_MS, lost: !existsSync(e.cwd) })))));
     return { talks: all.flat().sort((a, b) => b.last.localeCompare(a.last)) };
   };
+  const nameIt = (e) => (e.title ?? "沒有標題").replace(/[\s"]+/g, " ").slice(0, 80);
+  // The conversation is open in a terminal of the owner: that very terminal takes part. Nothing is started, copied or read again.
+  async function connect(want, of, e, name = null, own = null) {
+    const t = await herdr.find((info) => models.shows(of, e.id, info));
+    if (!t) throw new Error("這段還開在別的視窗，但不在 Herdr 的終端裡，接不上。先把那邊關掉再按「繼續」，或改用「接副本」");
+    if (!canAdd(of)) throw new Error(`${MEMBERS[of].label} 已經有 ${MAX_SAME} 個，先收掉一個再接`);
+    const n = name && !Object.hasOwn(MEMBERS, name) ? name : nextName(MEMBERS, of);
+    const to = destination(want, of, n, own);
+    const { at } = (await models.cli(of).outside.since?.(e.id)) ?? {};
+    if (Object.hasOwn(MEMBERS, n)) throw new Error("剛剛有別的變動，請再按一次");
+    makeTwin(of, n);
+    links[n] = { ...t, id: e.id, title: nameIt(e), at, state: {} };
+    on[n] = e.id;
+    fresh[n] = iso(Date.now());
+    herdr.link(n, t);
+    await herdr.refresh?.();
+    dirty = true;
+    to.enter();
+    const { roomId } = to.place();
+    if (roomId) notice(roomId, `${MEMBERS[n].label} 接上了「${links[n].title}」的終端（${t.address}）。在這裡 @ 它，話會進那個終端${at === undefined ? "。直接在終端打的字不會出現在這裡" : "；在終端打的字和它的回答也會出現在這裡"}`);
+    sync();
+    log(`${n}: the owner connected the terminal ${t.address} with ${e.id}`);
+    return { name: n, label: MEMBERS[n].label, linked: true, ...to.place() };
+  }
   api["/api/outside/attach"] = async (q, req) => {
     const want = await body(req);
     const of = member(want.of);
@@ -858,6 +919,8 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (!e?.cwd) throw new Error("找不到這段對話的存檔");
     if (!existsSync(e.cwd)) throw new Error(`它原本的資料夾不在了：${e.cwd}`);
     if (!want.room && !want.title) throw new Error("要選一個房間");
+    if (want.go && Object.values(on).includes(e.id)) throw new Error("它已經在群聊裡了");
+    if (want.go && await models.open(of, e.id)) return connect(want, of, e);
     // A second session that has not said a word yet is taken before another one is opened: that costs no memory.
     const spare = family(MEMBERS, of).find((n) => MEMBERS[n].of && unused[n] && herdr.terminals[n] && !launching.has(n) && !switching.has(n) && !router.busy[n] && !router.queued(n)
       && ["idle", "done"].includes(herdr.terminals[n].state) && !Object.values(tasks).some((t) => t.to === n && t.state === "open"));
@@ -865,22 +928,22 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const n = spare ?? nextName(MEMBERS, of);
     const to = destination({ ...want, leave: Boolean(spare) }, of, n);
     let made;
-    try { made = await models.copy(of, e); } catch (x) { throw new Error(`${MEMBERS[of].label} 做不出副本：${x.message}`); }
+    try { made = want.go ? e.id : await models.copy(of, e); } catch (x) { throw new Error(`${MEMBERS[of].label} 做不出副本：${x.message}`); }
     if (spare ? launching.has(n) || switching.has(n) || router.busy[n] || !unused[n] : Object.hasOwn(MEMBERS, n)) throw new Error("剛剛有別的變動，請再按一次"); // that took a moment
     if (!spare) makeTwin(of, n);
-    const title = (e.title ?? "沒有標題").replace(/[\s"]+/g, " ").slice(0, 80);
+    const title = nameIt(e);
     const change = () => {
       const undo = blankSheet(n);
       const copy = made ?? randomUUID();
-      forks[n] = { from: e.id, id: copy, cwd: e.cwd, dirs: e.dirs ?? [], project: e.project ?? null, title };
+      if (!want.go) forks[n] = { from: e.id, id: copy, cwd: e.cwd, dirs: e.dirs ?? [], project: e.project ?? null, title };
       resume[n] = copy;
       fresh[n] = iso(Date.now());
-      back[n] = { title, where: to.id, hello: `${MEMBERS[n].label} 帶著「${title}」的記憶進來了。這是副本，原本那段不受影響，兩邊之後各聊各的。它在原本的資料夾工作：${[e.cwd, ...(e.dirs ?? [])].join("、")}` };
+      back[n] = { title, where: to.id, hello: `${MEMBERS[n].label} 帶著「${title}」的記憶進來了。${want.go ? "這就是原本那段，之後在這裡繼續，別的地方不要再開它" : "這是副本，原本那段不受影響，兩邊之後各聊各的"}。它在原本的資料夾工作：${[e.cwd, ...(e.dirs ?? [])].join("、")}` };
       return undo;
     };
     if (spare) await reopen(n, false, change);
     else { change(); delete launchError[n]; launching.set(n, "queued"); startNext(); dirty = true; }
-    log(`${n}: the owner brought in a copy of ${e.id}`);
+    log(`${n}: the owner brought in ${want.go ? "" : "a copy of "}${e.id}`);
     to.enter();
     return { name: n, label: MEMBERS[n].label, ...to.place() };
   };
@@ -898,6 +961,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (launching.has(n) || switching.has(n)) throw new Error("它正在開，等它好了再接");
     if (live && !unused[n] && (await idOf(n)) === session) return done({ already: true });
     if (await models.gone(of, session)) throw new Error(`對話 #${e.no} 的存檔已經不在了，接不回來。房間裡的紀錄還在`);
+    if (await models.open(of, session)) return connect(want, of, await models.cli(of).outside.find(session), n, e.rooms.map((r) => router.rooms[r]).find(Boolean) ?? null);
     if (live) {
       mayReopen(n);
       const job = Object.values(tasks).find((t) => t.to === n && t.state === "open");

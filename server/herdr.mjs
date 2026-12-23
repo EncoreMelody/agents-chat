@@ -20,7 +20,26 @@ export class Herdr {
     this.terminals = {}; // member -> { address, state, kind, turn, ... }
     this.revived = {}; // member -> { name, address, state }: left over from before a reboot, nothing may be typed there
     this.shell = {}; // address -> does it run a shell instead of our program?
+    this.links = {}; // member -> { address, pid, created }: a terminal of the owner that takes part. We type there, but never close it.
     this.reachable = false;
+  }
+
+  link(member, { address, pid, created }) { this.links[member] = { address, pid, created }; }
+  unlink(member) { delete this.links[member]; delete this.terminals[member]; }
+  // Under such a program there is usually a shell, and when the program ends our text would run there as a command.
+  static same(l, info) { return info.state === "live" && info.created_ms === l.created && info.foreground?.pid === l.pid; }
+  async sure(member) {
+    const l = this.links[member];
+    if (l && !Herdr.same(l, JSON.parse(await this.exec(this.hc, ["get", l.address])))) throw new Error("那個終端裡的程式已經不是原本那一個，沒有送出");
+  }
+  // The terminal on this PC, not one of ours, for which test(info) is true.
+  async find(test) {
+    const { terminals = [] } = JSON.parse(await this.exec(this.hc, ["ls"]));
+    for (const t of terminals) {
+      if (t.name?.startsWith(this.prefix) || t.address.includes("/") || t.state !== "live") continue;
+      try { const i = JSON.parse(await this.exec(this.hc, ["get", t.address])); if (i.foreground?.pid && await test(i)) return { address: t.address, pid: i.foreground.pid, created: i.created_ms }; } catch { /* it ended just now */ }
+    }
+    return null;
   }
 
   start() {
@@ -53,6 +72,16 @@ export class Herdr {
     try {
       const { terminals = [] } = JSON.parse(await this.exec(this.hc, ["ls"]));
       const next = {}, revived = {};
+      for (const [member, l] of Object.entries(this.links)) {
+        const t = terminals.find((x) => x.address === l.address && x.state === "live");
+        if (!t) continue;
+        let info;
+        try { info = JSON.parse(await this.exec(this.hc, ["get", l.address])); } catch { if (this.terminals[member]) next[member] = this.terminals[member]; continue; } // no answer is not a "no"
+        if (!Herdr.same(l, info) || !this.links[member]) continue;
+        const state = info.status?.state ?? "unknown";
+        if (state !== "unknown") this.readyAt[l.address] ??= Date.now();
+        next[member] = { name: l.address, address: l.address, pid: l.pid, turn: info.turn ?? 0, state, ready: this.readyAt[l.address], kind: info.status?.kind ?? null, created: l.created, linked: true };
+      }
       for (const t of terminals) {
         if (!t.name?.startsWith(this.prefix) || t.address.includes("/") || t.state !== "live") continue;
         // "hc ls" gives the word itself; "hc get" gives { state, kind, ... }.
@@ -88,6 +117,7 @@ export class Herdr {
   async send(member, text, marker) {
     const t = this.terminals[member];
     if (!t) throw new Error("終端不在線");
+    await this.sure(member);
     // No --force: a terminal waiting for a permission must never get our text as its answer.
     const sent = JSON.parse(await this.exec(this.hc, ["send", "--json", t.name, text], this.sendMs));
     if (marker) await this.nudge(member, t, marker);
@@ -103,6 +133,7 @@ export class Herdr {
     if (!t || t.address !== before.address || t.turn > before.turn || (t.state !== "idle" && t.state !== "done")) return false;
     const screen = (await this.exec(this.hc, ["read", t.name])).replace(/\s+/g, "").slice(-4000); // long lines are wrapped
     if (!screen.includes(marker)) return false;
+    await this.sure(member);
     await this.exec(this.hc, ["keys", t.name, "enter"]);
     this.log(`${member}: the text was still in the input box, pressed Enter again`);
     return true;
@@ -114,9 +145,10 @@ export class Herdr {
     if (!t) throw new Error("終端不在線");
     return this.exec(this.hc, ["read", t.name]);
   }
-  keys(member, key) {
+  async keys(member, key) {
     const t = this.terminals[member];
     if (!t) throw new Error("終端不在線");
+    await this.sure(member);
     return this.exec(this.hc, ["keys", t.name, key]);
   }
 
@@ -126,6 +158,7 @@ export class Herdr {
   async close(member) {
     const t = this.terminals[member] ?? this.revived[member];
     if (!t) return;
+    if (this.links[member] || t.linked) throw new Error("這是你自己的終端，群聊不會關它");
     await this.exec(this.hc, ["kill", t.address]);
     for (let i = 0; i < 20; i++) {
       await this.refresh();

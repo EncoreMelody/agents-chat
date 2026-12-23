@@ -16,7 +16,11 @@ export async function until(fn, ms = 8000) {
 export class FakeHerdr {
   constructor(agents, offline = []) { this.agents = agents; this.terminals = {}; this.sent = []; this.reachable = true; for (const n of Object.keys(agents)) if (!offline.includes(n)) this.up(n); }
   up(n) { this.terminals[n] = { name: `chat-${n}`, address: `t-${n}`, state: "idle", kind: null, turn: 0, created: 0 }; }
-  async start() {} stop() {}
+  async start() {} stop() {} async refresh() {}
+  // A terminal of the owner: own = { address, pid, created, info }
+  async find(test) { return this.own && await test(this.own.info) ? { address: this.own.address, pid: this.own.pid, created: 1 } : null; }
+  link(n, l) { (this.links ??= {})[n] = l; this.up(n); Object.assign(this.terminals[n], { address: l.address, linked: true }); }
+  unlink(n) { delete this.links?.[n]; delete this.terminals[n]; }
   // A question like the real ones: a list with a cursor, at the bottom of the screen.
   ask(n, lines, options, then) { this.dialogs ??= {}; this.dialogs[n] = { lines, options, at: 0, then }; const t = this.terminals[n]; t.state = "blocked"; t.kind = "permission"; this.onChange?.(); }
   async read(n) { const d = this.dialogs?.[n]; if (!d) return `> \n  model ${this.model?.[n] ?? "first"} |`; return [...d.lines, ...(d.options.length ? d.options.map((o, i) => `${i === d.at ? " ❯" : "  "} ${i + 1}. ${o}`) : []), "", " esc to cancel"].join("\n"); }

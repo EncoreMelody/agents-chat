@@ -5,9 +5,10 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boot, page, sleep, until } from "./fake.mjs";
-import { AgyTalks, ClaudeTalks, ClineTalks, OpencodeTalks, folderName } from "../server/outside.mjs";
+import { AgyTalks, ClaudeTalks, ClineTalks, OpencodeTalks, folderName, turns } from "../server/outside.mjs";
 import { forkSession } from "../server/acp.mjs";
 import { CLIS } from "../server/models.mjs";
+import { Herdr } from "../server/herdr.mjs";
 
 const A = "aaaaaaaa-1111-4111-8111-111111111111", B = "bbbbbbbb-1111-4111-8111-111111111111";
 const line = (o) => `${JSON.stringify(o)}\n`;
@@ -24,6 +25,9 @@ test("讀 Claude 的存檔：標題、資料夾、大小，不讀整個大檔，
   appendFileSync(join(dir, `${A}.jsonl`), `\n${line({ type: "custom-title", customTitle: "改名" })}`); assert.equal((await c.find(A)).title, "改名");
   for (const bad of ["../../x", "", null, "cccccccc-1111-4111-8111-111111111111"]) assert.equal(await c.find(bad), null);
   assert.deepEqual(await new ClaudeTalks(join(root, "none")).list(), []);
+  const run = join(root, "run"), r = new ClaudeTalks(root, run); assert.equal(await r.isOpen(A), false); mkdirSync(run);
+  writeFileSync(join(run, "1.json"), "{half"); writeFileSync(join(run, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: A })); writeFileSync(join(run, "2.json"), JSON.stringify({ pid: 99999999, sessionId: B }));
+  assert.deepEqual([await r.isOpen(A), await r.isOpen(B)], [true, false], "one that ended does not count");
 });
 
 test("Claude 的啟動參數：副本、接回、另一個資料夾", () => {
@@ -125,6 +129,17 @@ test("把群聊以外的對話接進房間：是副本、先用還沒說話的�
   disk.add(copy); assert.equal((await api("/api/models/set", { name: "claude-2", model: "big", keep: true })).kept, true); await until(() => h.argvs.at(-1)[3] === "big"); await settled("claude-2");
   assert.deepEqual(h.argvs.at(-1).slice(4, 6), ["-", copy]);
 
+  // the owner chooses: the conversation itself, but not while it is open somewhere else
+  let open = true; root.isOpen = async () => open;
+  assert.equal((await api("/api/outside")).talks.find((e) => e.id === B).open, true);
+  const n0 = count(); assert.match((await api("/api/outside/attach", { of: "claude", id: B, title: "搬", go: true })).error, /不在 Herdr 的終端裡/); assert.equal(count(), n0); assert.ok(!x.config.MEMBERS["claude-3"]);
+  open = false; const g = await api("/api/outside/attach", { of: "claude", id: B, title: "搬", go: true }); assert.equal(g.name, "claude-3"); await settled("claude-3");
+  assert.deepEqual(h.argvs.at(-1).slice(4, 6), ["-", B]); assert.equal(cwds["claude-3"], x.dir);
+  assert.ok(!(await api("/api/outside")).talks.some((e) => e.id === B)); assert.match((await api("/api/outside/attach", { of: "claude", id: B, title: "再搬", go: true })).error, /已經在群聊裡/);
+  await talk(g.roomId, "claude-3", "你好"); assert.doesNotMatch(got.at(-1), /you are a COPY/);
+  const no = x.app.sessions.list().find((e) => e.session === B).no; await p.cmd({ do: "member.remove", name: "claude-3" }); await until(() => !x.config.MEMBERS["claude-3"]);
+  open = true; assert.match((await api("/api/sessions/resume", { no })).error, /不在 Herdr 的終端裡/); open = false;
+
   // a second session that never spoke is taken first; when all have spoken there is no room
   await p.cmd({ do: "member.add", of: "claude" }); await settled("claude-3"); await until(() => h.terminals["claude-3"]);
   const s = await api("/api/outside/attach", { of: "claude", id: B, title: "新的", confidential: true }); assert.equal(s.name, "claude-3"); await settled("claude-3");
@@ -134,4 +149,61 @@ test("把群聊以外的對話接進房間：是副本、先用還沒說話的�
   await settled("claude-3"); await p.cmd({ do: "member.add", of: "claude" }); await settled("claude-4"); await talk(one, "claude-4", "你好");
   assert.match((await api("/api/outside/attach", { of: "claude", id: A, room: one })).error, /都聊過了/);
   await sleep(50);
+});
+
+const human = { origin: { kind: "human" } };
+const typed = (text) => line({ type: "user", ...human, message: { content: text } });
+const answer = (text, stop_reason = "end_turn") => line({ type: "assistant", message: { stop_reason, content: [{ type: "text", text }] } });
+
+test("從 Claude 的存檔挑出終端裡說的話，群聊送進去的不重複", () => {
+  const said = (s, st) => turns(s, st).said.map((m) => `${m.from}:${m.body}`);
+  assert.deepEqual(said(typed("你好<system-reminder>x</system-reminder>") + answer("看一下", "tool_use") + line({ type: "user", message: { content: [{ type: "tool_result", content: "r" }] } })
+    + line({ type: "attachment", attachment: { type: "queued_command", prompt: "等等", ...human } }) + answer("好了")), ["owner:你好", "owner:等等", "agent:好了"]);
+  assert.deepEqual(said(typed("agents-chat bridge: new chat messages. Read x") + answer("已回覆")), []);
+  assert.deepEqual(said(typed('<hc from="t1">做事</hc>') + answer("做了")), []); assert.deepEqual(said(typed("<command-name>/model</command-name>")), []);
+  assert.deepEqual(said(line({ type: "user", origin: { kind: "task-notification" }, message: { content: "<task-notification>" } }) + answer("跑完了")), ["agent:跑完了"]);
+  assert.deepEqual(said(line({ type: "user", isMeta: true, ...human, message: { content: "x" } }) + "{half"), []);
+  const st = turns(typed("agents-chat bridge: new chat messages. Read x")).state; assert.deepEqual(said(answer("已回覆"), st), [], "the turn may span two reads");
+});
+
+test("只讀新的整行", async (t) => {
+  const root = temp(t), dir = join(root, "d"); mkdirSync(dir); const f = join(dir, `${A}.jsonl`), c = new ClaudeTalks(root); writeFileSync(f, typed("舊的"));
+  const { at, said } = await c.since(A); assert.deepEqual(said, []);
+  appendFileSync(f, typed("新的") + '{"type":"us'); const v = await c.since(A, at); assert.deepEqual(v.said, [{ from: "owner", body: "新的" }]);
+  assert.deepEqual((await c.since(A, v.at, v.state)).said, []); assert.equal((await c.since(A, v.at)).at, v.at); assert.deepEqual((await c.since("../x", 5)).said, []);
+});
+
+test("主人的終端：只送給同一個程式，永遠不關", async () => {
+  const calls = [], term = { address: "t9", state: "live", created_ms: 5, foreground: { pid: 77 }, status: { state: "idle" }, turn: 3 };
+  const exec = async (_, a) => { calls.push(a.join(" ")); if (a[0] === "ls") return JSON.stringify({ terminals: [{ address: "t9", name: null, state: "live" }, { address: "t1", name: "chat-agy", state: "dead" }] }); return a[0] === "get" ? JSON.stringify(term) : "{}"; };
+  const h = new Herdr({ hc: "hc", exec, nudgeMs: 1 });
+  assert.equal(await h.find((i) => i.foreground.pid === 1), null); const l = await h.find((i) => i.foreground.pid === 77); assert.deepEqual(l, { address: "t9", pid: 77, created: 5 });
+  h.link("claude-2", l); await h.refresh(); assert.equal(h.terminals["claude-2"].linked, true); assert.equal(h.terminals["claude-2"].turn, 3);
+  await h.send("claude-2", "嗨"); assert.ok(calls.includes("send --json t9 嗨"));
+  await assert.rejects(h.close("claude-2"), /不會關它/);
+  calls.length = 0; term.foreground.pid = 78; await assert.rejects(h.send("claude-2", "rm x"), /不是原本/); await assert.rejects(h.keys("claude-2", "enter"), /不是原本/); await h.refresh(); assert.equal(h.terminals["claude-2"], undefined);
+  assert.ok(!calls.some((c) => /^(send|keys|kill|rm)/.test(c)), "nothing is typed into the shell");
+});
+
+test("繼續還開著的對話：接上那個終端，雙向同步，中斷連線不關終端", async (t) => {
+  const got = [], say = ({ text, write }) => { got.push(text); write("", "收到"); };
+  const x = await boot({ claude: say, agy: say, "claude-2": say }, { offline: ["claude-2"] }), h = x.herdr;
+  const own = x.config.CLIS.claude, news = []; let at = 10;
+  x.config.CLIS.claude = { ...own, session: (i) => i.session, outside: { list: async () => [{ id: A, title: "修船", cwd: x.dir, last: "2026-01-01T00:00:00.000Z" }], find: async (id) => (id === A ? { id: A, title: "修船", cwd: x.dir } : null), isOpen: async () => true, pid: async () => 77,
+    since: async (id, from) => { if (from == null) return { at, said: [], state: {} }; const said = news.splice(0); at += said.length; return { at, said, state: {} }; } } };
+  h.own = { address: "t9", pid: 77, info: { foreground: { pid: 77 } } };
+  const p = await page(x.base); t.after(async () => { x.config.CLIS.claude = own; p.c.end(true); await x.app.close(); });
+  const api = async (path, b = {}) => (await fetch(`${x.base}${path}`, { method: "POST", headers: { "x-chat-token": p.token }, body: JSON.stringify(b) })).json();
+  const said = (room) => p.seen.filter((s) => s.topic === `chat/rooms/${room}/messages`).map((s) => s.m);
+  const { room } = await p.cmd({ do: "room.create", title: "一", members: ["agy"] });
+  const r = await api("/api/outside/attach", { of: "claude", id: A, room, go: true }); assert.deepEqual([r.name, r.linked], ["claude-2", true]); assert.equal(h.argvs, undefined, "no program is started");
+  await p.cmd({ do: "say", room, to: ["claude-2"], text: "你好" }); await until(() => got.length === 1 && !x.app.router.busy["claude-2"], 12000); assert.match(got[0], /connected this terminal/);
+  news.push({ from: "owner", body: "終端打的 @agy" }, { from: "agent", body: "終端答的" });
+  await until(() => said(room).filter((m) => m.via === "terminal").length === 2); const v = said(room).filter((m) => m.via === "terminal");
+  assert.deepEqual(v.map((m) => [m.from, m.body, m.mentions?.length ?? 0]), [["owner", "終端打的 @agy", 0], ["claude-2", "終端答的", 0]]); await sleep(400); assert.equal(got.length, 1, "nobody is woken");
+  assert.match((await api("/api/models/set", { name: "claude-2", model: "big", keep: true })).error, /你自己的終端/);
+  h.terminals["claude-2"].state = "working"; assert.ok((await p.cmd({ do: "member.remove", name: "claude-2" })).ok); assert.equal(h.closed, undefined); assert.ok(!x.config.MEMBERS["claude-2"]);
+  // back again from the list, and then its program ends
+  const again = await api("/api/sessions/resume", { no: x.app.sessions.list().find((e) => e.session === A).no }); assert.equal(again.linked, true, JSON.stringify(again));
+  h.unlink("claude-2"); await until(() => said(room).some((m) => /終端關掉了/.test(m.body)), 15000); assert.equal(h.argvs, undefined);
 });
