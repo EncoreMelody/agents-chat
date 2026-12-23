@@ -52,7 +52,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\你的位置\agents-
 | 側欄寬度 | 拖曳側欄右緣，點兩下還原 |
 | 清掉房間 | 房間右上角的掃把；對話保留，要開回來按左側欄「清掉的房間」 |
 | 換新對話 | 左側欄代理右邊的對話框圖示。關掉終端、從空白對話重開；之後只給它換新之後的訊息，和你按「回覆」指到的那一則 |
-| 接回以前的對話 | 左欄「代理」旁邊的「以前的對話」，按「接回」。也可以用指令：`chatroom sessions` 看編號，`chatroom resume 3` 接回它的房間。重開機、收掉、換過新對話之後都可以 |
+| 接回以前的對話 | 左欄「代理」旁邊的「以前的對話」，按「接回」。也可以用指令：`chatroom sessions` 看編號，`chatroom resume 3` 接回它的房間。重開機、收掉、換過新對話之後都可以。Claude、agy、opencode 要先設好 [Agent Resume](https://github.com/dougcunha/herdr-mods)（agent-resume-app）或 [Revive](https://github.com/dmazlum/herdr-revive) 的掛鉤，只複製 mod 資料夾不夠；`hc get chat-claude` 看得到 `resume.session` 或 `revive.session` 有值就是好了 |
 | 一次看全部房間 | 分頁列最右邊的並排按鈕 |
 | 停下來 | 房間的「暫停」或左側欄下方的「全部暫停」：不再叫醒代理，正在做的不會中斷 |
 

@@ -12,7 +12,10 @@ const inDb = async (path, sql, ...args) => { // read only: these files belong to
   try { return db.prepare(sql).all(...args); } finally { db.close(); }
 };
 const shim = (...a) => run("cmd.exe", ["/d", "/c", ...a]); // programs installed by npm are .cmd files; only fixed words go in here
-const label = (info) => info?.labels?.["resume.session"] ?? null;
+// The conversation id, written on the terminal by the hooks of Agent Resume or Revive. An empty one is as good as none.
+// Revive first: without its hooks, Agent Resume only guesses the id from the command line once, and /clear makes that guess wrong.
+const LABELS = ["revive.session", "resume.session"];
+const label = (info) => LABELS.map((k) => info?.labels?.[k]).find(Boolean) ?? null;
 const CLINE_LIST = "https://api.cline.bot/api/v1/ai/cline/recommended-models"; // public, no account needed
 
 // shows: finds the model on the screen (last match counts).   list: [{ group, id, name, note }]

@@ -157,3 +157,13 @@ test("派工給不在房間的在場代理：和點名一樣，自動加入", as
   assert.deepEqual(x.app.router.rooms[room].members, ["agy", "claude"]);
   assert.ok(!(await p.cmd({ do: "task", room, to: "nobody", title: "戊", text: "x" })).ok);
 });
+
+test("對話編號：Agent Resume 或 Revive 的都認得，空的當作沒有", () => {
+  const id = (labels) => CLIS.claude.session({ labels });
+  assert.equal(id({ "revive.session": "b" }), "b");
+  assert.equal(id({ "resume.session": "", "revive.session": "b" }), "b");
+  assert.equal(id({ "resume.session": "a" }), "a");
+  assert.equal(id({ "resume.session": "a", "revive.session": "b" }), "b"); // "a" may be an old guess
+  assert.equal(id({ "resume.session": "" }), null);
+  assert.equal(id({}), null);
+});
