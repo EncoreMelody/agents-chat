@@ -11,6 +11,8 @@ import { parsePost } from "./outbox.mjs";
 export const TIMES = {
   readyMs: 180000,  // WSL and the container may still be starting: wait this long (OpenClaw took about 100 s from cold)
   answerSec: 780,   // longest answer; keep it below LIMITS.turnTimeoutMs in config.mjs (15 minutes)
+  tries: 3,         // Hermes only: how often to try when its gateway does not take the connection
+  againMs: 4000,    // and the pause in between
 };
 export const SESSION = "agents-chat"; // the first conversation inside Hermes and OpenClaw; "換新對話" uses this name with the time behind it
 const MAX_COPY_MB = 50;
@@ -26,6 +28,9 @@ export const KINDS = {
       return { text: r.text };
     },
     model: ["hermes", "config", "get", "model.default"],
+    // After hours without a question its gateway can need longer to wake up than the 10 seconds "hermes chat" waits.
+    // This error comes before the question was sent, so asking again asks only once.
+    asleep: /^Gateway connection (failed|timed out);/,
   },
   openclaw: {
     container: "openclaw-openclaw-gateway-1", user: "node", dir: "/home/node/.openclaw/workspace/agents-chat",
@@ -87,6 +92,17 @@ export class Relay {
   }
 
   async question(text, sec = this.times.answerSec) {
+    const end = Date.now() + sec * 1000;
+    for (let n = 1; ; n++) {
+      try { return await this.ask(text, Math.max(30, Math.round((end - Date.now()) / 1000))); } catch (e) {
+        if (!this.kind.asleep?.test(e.message)) throw e;
+        if (n >= (this.times.tries ?? 1)) throw new Error(`試了 ${n} 次都連不上它的後台（${e.message}）`);
+        this.say("它的後台還沒醒來，等一下再問一次…");
+        await new Promise((r) => setTimeout(r, this.times.againMs));
+      }
+    }
+  }
+  async ask(text, sec) {
     const out = String(await this.exec(this.kind.ask(sec, this.session), { input: text, timeoutMs: (sec + 30) * 1000 }).catch((e) => {
       if (e.code === 124) throw new Error(`想了超過 ${Math.round(this.times.answerSec / 60)} 分鐘，已停止`);
       if (e.out?.trim()) this.kind.read(e.out); // its own words say more than the exit code

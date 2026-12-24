@@ -200,3 +200,11 @@ test("對話名稱：換一個名字就是新對話，格式不對不收", () =>
   assert.ok(KINDS.openclaw.ask(5, "agents-chat-1").includes("agent:main:agents-chat-1"));
   for (const bad of ["", "a b", "--x y", "a;b", "x".repeat(61)]) assert.throws(() => relay(bad), /格式/);
 });
+
+test("Hermes 的後台還沒醒：等一下再問，最多三次；別的錯誤不重問", async (t) => {
+  const cold = "Gateway connection failed; no local fallback", times = { readyMs: 200, answerSec: 5, tries: 3, againMs: 10 };
+  const start = (errors) => { const x = setup(t, () => { const e = errors.shift(); if (e) throw Object.assign(new Error("exit 1"), { code: 1, out: JSON.stringify({ type: "result", error: e }) }); return "醒了"; }, { times }); x.write(owner("@Hermes 在嗎")); return x; };
+  const x = start([cold, "Gateway connection timed out; no local fallback"]); await x.wake(); assert.match(x.out(), /醒了/); assert.equal(x.asked.length, 3); assert.equal(new Set(x.asked).size, 1); assert.equal(x.said.filter((s) => /還沒醒來/.test(s)).length, 2);
+  const y = start([cold, cold, cold, cold]); await assert.rejects(y.wake(), /試了 3 次/); assert.equal(y.asked.length, 3); assert.match(y.out(), /沒有得到回答：試了 3 次都連不上它的後台/);
+  const z = start(["Gateway connection/read failed; no local fallback"]); await assert.rejects(z.wake()); assert.equal(z.asked.length, 1); // it may have the question already
+});
