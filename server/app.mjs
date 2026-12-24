@@ -460,10 +460,11 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       const read = models.cli(n)?.outside?.since;
       if (read) {
         const other = herdr.terminals[n]?.info && await models.inside(n, herdr.terminals[n].info); // after /clear or /new
-        if (other && other !== l.id) Object.assign(l, { id: other, at: 0, state: {} });
+        if (other && other !== l.id) Object.assign(l, { id: other, at: 0, state: {}, title: "新對話" });
         const v = await models.cli(n).outside.since(l.id, l.at, l.state);
         if (links[n] !== l) return;
         if (v.at !== l.at) { l.at = v.at; l.state = v.state; dirty = true; }
+        if (v.said.length) { const { title } = await models.cli(n).outside.find(l.id).catch(() => null) ?? {}; if (links[n] !== l) return; if (title) l.title = nameIt({ title }); }
         const room = others(n)[0]; // out of every room: nothing is shown anywhere
         for (const s of room ? v.said : []) post({ room: room.id, from: s.from === "owner" ? OWNER : n, via: "terminal", body: s.body.length > MAX_TEXT ? `${s.body.slice(0, MAX_TEXT - 30)}\n…（太長，其餘在終端）` : s.body });
       }
@@ -930,8 +931,9 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (want.go && await isOpen(of, e.id)) return connect(want, of, e);
     // A second session that has not said a word yet is taken before another one is opened: that costs no memory.
     const spare = family(MEMBERS, of).find((n) => MEMBERS[n].of && unused[n] && herdr.terminals[n] && !launching.has(n) && !switching.has(n) && !router.busy[n] && !router.queued(n)
+      && !others(n, want.room).length // it was put into that room on purpose
       && ["idle", "done"].includes(herdr.terminals[n].state) && !Object.values(tasks).some((t) => t.to === n && t.state === "open"));
-    if (!spare && !canAdd(of)) throw new Error(`${MEMBERS[of].label} 已經有 ${MAX_SAME} 個，而且都聊過了。先收掉一個再接`);
+    if (!spare && !canAdd(of)) throw new Error(`${MEMBERS[of].label} 已經有 ${MAX_SAME} 個，都聊過了，或在別的房間裡。先收掉一個再接`);
     const n = spare ?? nextName(MEMBERS, of);
     const to = destination({ ...want, leave: Boolean(spare) }, of, n);
     let made;

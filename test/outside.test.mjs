@@ -140,8 +140,11 @@ test("把群聊以外的對話接進房間：是副本、先用還沒說話的�
   const no = x.app.sessions.list().find((e) => e.session === B).no; await p.cmd({ do: "member.remove", name: "claude-3" }); await until(() => !x.config.MEMBERS["claude-3"]);
   open = true; assert.match((await api("/api/sessions/resume", { no })).error, /不在 Herdr 的終端裡/); open = false;
 
-  // a second session that never spoke is taken first; when all have spoken there is no room
+  // a second session that never spoke is taken first, but not out of a room the owner put it in; when all have spoken there is no room
   await p.cmd({ do: "member.add", of: "claude" }); await settled("claude-3"); await until(() => h.terminals["claude-3"]);
+  await p.cmd({ do: "room.members", room: two, members: ["claude-2", "claude-3"] });
+  assert.equal((await api("/api/outside/attach", { of: "claude", id: B, room: one })).name, "claude-4"); await settled("claude-4"); assert.deepEqual(members(two), ["claude-2", "claude-3"]);
+  await p.cmd({ do: "member.remove", name: "claude-4" }); await until(() => !x.config.MEMBERS["claude-4"]); await p.cmd({ do: "room.kick", room: two, name: "claude-3" });
   const s = await api("/api/outside/attach", { of: "claude", id: B, title: "新的", confidential: true }); assert.equal(s.name, "claude-3"); await settled("claude-3");
   assert.equal(x.app.router.rooms[s.roomId].confidential, true); assert.equal(h.argvs.at(-1)[4], B);
   // not a word yet, and its model is changed: still the copy, made again under the same name
@@ -204,6 +207,10 @@ test("繼續還開著的對話：接上那個終端，雙向同步，中斷連�
   await until(() => said(room).filter((m) => m.via === "terminal").length === 2); const v = said(room).filter((m) => m.via === "terminal");
   assert.deepEqual(v.map((m) => [m.from, m.body, m.mentions?.length ?? 0]), [["owner", "終端打的 @agy", 0], ["claude-2", "終端答的", 0]]); await sleep(400); assert.equal(got.length, 1, "nobody is woken");
   assert.match((await api("/api/models/set", { name: "claude-2", model: "big", keep: true })).error, /你自己的終端/);
+  // /clear in the terminal: another conversation, that gets its name with its first answer
+  const name = async () => (await (await fetch(`${x.base}/api/bootstrap`)).json()).agents.find((a) => a.name === "claude-2").linked; assert.equal(await name(), "修船");
+  h.terminals["claude-2"].info = { foreground: { pid: 77 } }; cli.current = async () => B; await until(async () => (await name()) === "新對話");
+  cli.find = async (id) => ({ id, title: "造新船", cwd: x.dir }); news.push({ from: "agent", body: "好的" }); await until(async () => (await name()) === "造新船"); cli.find = find; delete cli.current; delete h.terminals["claude-2"].info;
   h.terminals["claude-2"].state = "working"; assert.ok((await p.cmd({ do: "member.remove", name: "claude-2" })).ok); assert.equal(h.closed, undefined); assert.ok(!x.config.MEMBERS["claude-2"]);
   // back again from the list, and then its program ends
   const again = await api("/api/sessions/resume", { no: x.app.sessions.list().find((e) => e.session === A).no }); assert.equal(again.linked, true, JSON.stringify(again));
