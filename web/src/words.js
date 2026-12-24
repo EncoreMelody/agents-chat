@@ -32,8 +32,12 @@ export const PAGE_WORDS = {
   nobody: "還沒有代理看過，@ 到誰就給誰",
   freeWhy: "免費模型的公司可能拿內容去訓練。登入後的私人頁面、有客戶資料的頁面不要勾",
   showWhy: "把網頁視窗叫到前面，和群聊左右並排",
-  other: "在同一個視窗換成別的網址。也可以直接拖新的網址進來",
-  endWhy: "關掉網頁視窗，代理也看不到了",
+  other: "在同一個視窗多開一頁。也可以直接把網址拖進房間",
+  endWhy: "關掉網頁視窗和裡面的每一頁，代理也看不到了",
+  unfold: "看每一頁的清單。網頁視窗裡的分頁都在裡面，代理可以照編號去讀",
+  fold: "收起清單",
+  front: "把這一頁叫到前面",
+  removeWhy: "移除這一頁（也會關掉它的分頁）",
 };
 export const since = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`; };
 export const clock = (ts) => new Date(ts).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });

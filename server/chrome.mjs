@@ -1,5 +1,8 @@
 // The browser window beside the chat, driven over its local debugging port (Chrome DevTools Protocol).
 // It is a normal Chrome or Edge with a profile of its own, see browser.ps1. Nothing here types, clicks or sends forms.
+// The owner browses there as anywhere else: which tab is open is asked from the browser, not from the page. We enter a
+// page only for the moment when somebody asks for something, and leave it again. Where a web site wants to see a human,
+// that is the owner: we wait or say so, and do not try to get past it.
 import { WebSocket } from "ws";
 import { findText, readPage, scrollPage } from "./inpage.mjs";
 
@@ -9,7 +12,7 @@ const GONE = /No target with given id|No session with given id|Target closed|tar
 export class Chrome {
   /** launch(): starts the browser when it is not running.  base(): the address of the chat page.  share: how much of the screen the chat keeps. */
   constructor({ port, launch, base, share = 0.42, timeoutMs = 12000 }) {
-    Object.assign(this, { port, launch, base, share, timeoutMs, ws: null, n: 0, waits: new Map(), sessions: new Map(), windows: new Map(), opener: new Map(), known: new Set() });
+    Object.assign(this, { port, launch, base, share, timeoutMs, ws: null, n: 0, waits: new Map(), windows: new Map(), opener: new Map(), behind: new Set() });
   }
 
   // ---- the connection ----
@@ -32,13 +35,12 @@ export class Chrome {
     ws.on("error", () => {});
     ws.on("message", (d) => {
       const m = JSON.parse(d);
-      if (m.method === "Target.detachedFromTarget") for (const [t, s] of this.sessions) if (s === m.params.sessionId) this.sessions.delete(t);
       const w = this.waits.get(m.id);
       if (!w) return;
       this.waits.delete(m.id);
       if (m.error) w.bad(new Error(m.error.message)); else w.ok(m.result);
     });
-    ws.on("close", () => { if (this.ws === ws) this.ws = null; this.sessions.clear(); for (const w of this.waits.values()) w.bad(new Error("Target closed")); this.waits.clear(); });
+    ws.on("close", () => { if (this.ws === ws) this.ws = null; for (const w of this.waits.values()) w.bad(new Error("Target closed")); this.waits.clear(); });
     this.ws = ws;
     return true;
   }
@@ -51,18 +53,20 @@ export class Chrome {
       this.ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
-  async session(target) {
-    if (!this.sessions.has(target)) this.sessions.set(target, (await this.call("Target.attachToTarget", { targetId: target, flatten: true })).sessionId);
-    return this.sessions.get(target);
+  // Into the page, do it, and out again.
+  async inside(target, fn) {
+    const { sessionId } = await this.call("Target.attachToTarget", { targetId: target, flatten: true });
+    try { return await fn(sessionId); } finally { await this.call("Target.detachFromTarget", { sessionId }).catch(() => {}); }
   }
   // In a world of our own: the scripts of the page cannot see or change what we do.
   async run(target, fn, ...args) {
-    const s = await this.session(target);
-    const { frameTree } = await this.call("Page.getFrameTree", {}, s, 6000);
-    const { executionContextId: contextId } = await this.call("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: "agents-chat" }, s, 6000);
-    const r = await this.call("Runtime.evaluate", { contextId, returnByValue: true, awaitPromise: true, expression: `(${fn})(...${JSON.stringify(args)})` }, s);
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description?.split("\n")[0] ?? r.exceptionDetails.text);
-    return r.result.value;
+    return this.inside(target, async (s) => {
+      const { frameTree } = await this.call("Page.getFrameTree", {}, s, 6000);
+      const { executionContextId: contextId } = await this.call("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: "agents-chat" }, s, 6000);
+      const r = await this.call("Runtime.evaluate", { contextId, returnByValue: true, awaitPromise: true, expression: `(${fn})(...${JSON.stringify(args)})` }, s);
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description?.split("\n")[0] ?? r.exceptionDetails.text);
+      return r.result.value;
+    });
   }
 
   // ---- windows ----
@@ -96,50 +100,61 @@ export class Chrome {
   }
 
   // ---- the page ----
-  async open(url) { await this.connect(true); return (await this.call("Target.createTarget", { url, newWindow: true })).targetId; }
-  async go(target, url) { const r = await this.call("Page.navigate", { url }, await this.session(target), 20000); if (r.errorText) throw new Error(`打不開（${r.errorText}）`); }
-  async show(target) { await this.call("Target.activateTarget", { targetId: target }); await this.call("Page.bringToFront", {}, await this.session(target)); }
-  async close(target) { await this.call("Target.closeTarget", { targetId: target }); }
-  async loaded(target, ms = 12000) {
-    for (const end = Date.now() + ms; Date.now() < end; await pause(250)) if (await this.run(target, () => document.readyState === "complete" && location.href !== "about:blank").catch(() => false)) break;
-    await pause(700); // many pages write their text only now
+  /** beside: a page whose window gets one more tab. Otherwise a new window. */
+  async open(url, beside = null) {
+    await this.connect(true);
+    if (beside) await this.show(beside);
+    return (await this.call("Target.createTarget", { url, newWindow: !beside })).targetId;
   }
-  /** What the owner looks at now: they may have changed the tab, or the page opened a window (a reader, a login).
-   *  Gives null when the window is closed. */
-  async now(target) {
-    if (!await this.connect()) return null;
-    const tabs = (await this.tabs()).filter((t) => !t.url.startsWith(this.base()));
-    for (const t of tabs) if (t.openerId) this.opener.set(t.targetId, t.openerId);
-    const windowOf = async (t) => { const { windowId } = await this.windowOf(t.targetId).catch(() => ({})); if (windowId) this.windows.set(t.targetId, windowId); return windowId; };
-    const mine = tabs.find((t) => t.targetId === target);
-    const windowId = mine ? await windowOf(mine) : this.windows.get(target), parent = this.opener.get(target);
-    const near = [];
-    for (const t of tabs) {
-      if (t === mine) continue;
-      const kin = t.targetId === parent || this.opener.get(t.targetId) === target || (parent && this.opener.get(t.targetId) === parent);
-      if (await windowOf(t) === windowId || kin) near.push({ t, born: this.opener.get(t.targetId) === target && !this.known.has(t.targetId) });
+  async go(target, url) { const r = await this.inside(target, (s) => this.call("Page.navigate", { url }, s, 20000)); if (r.errorText) throw new Error(`打不開（${r.errorText}）`); }
+  async show(target) { await this.call("Target.activateTarget", { targetId: target }); }
+  async close(target) { await this.call("Target.closeTarget", { targetId: target }); }
+  /** Until its name stops changing. A web site that checks for a human first gets the time it needs. */
+  async loaded(target, ms = 25000) {
+    let last = "", since = Date.now();
+    for (const end = Date.now() + ms; Date.now() < end; await pause(300)) {
+      const t = (await this.tabs()).find((x) => x.targetId === target);
+      if (!t) return null;
+      const name = `${t.url} ${t.title}`;
+      if (name !== last) { last = name; since = Date.now(); }
+      if (Date.now() - since > 1500 && t.title && t.url !== "about:blank" && !isCheck(t.title)) return t;
     }
-    const look = async (t) => { try { return await this.run(t.targetId, () => ({ focus: document.hasFocus(), visible: document.visibilityState === "visible" })); } catch { return { focus: false, visible: false }; } };
-    const me = mine ? await look(mine) : null;
-    let at = mine;
-    const born = near.find((n) => n.born); // just opened by this page: the owner has it in front
-    if (born) at = born.t;
-    else if (!me?.focus && near.length) {
-      for (const n of near) Object.assign(n, await look(n.t));
-      at = (near.find((n) => n.focus) ?? (me?.visible ? null : near.find((n) => n.visible)))?.t ?? mine ?? near.find((n) => n.t.targetId === parent)?.t ?? near[0].t;
+    return (await this.tabs()).find((x) => x.targetId === target) ?? null;
+  }
+  /** The pages that belong together: these, what they opened (a reader, a login), and what else the owner has in the
+   *  same window. not: pages of other rooms. The one the owner used last has front: true. */
+  async group(targets, not = new Set()) {
+    if (!await this.connect()) return [];
+    const tabs = (await this.tabs()).filter((t) => !t.url.startsWith(this.base()) && !not.has(t.targetId) && !this.behind.has(t.targetId) && (targets.includes(t.targetId) || /^https?:/.test(t.url)));
+    if (!tabs.length) return [];
+    await Promise.all(tabs.map(async (t) => {
+      if (t.openerId) this.opener.set(t.targetId, t.openerId);
+      const w = await this.windowOf(t.targetId).catch(() => null);
+      if (w) this.windows.set(t.targetId, w.windowId);
+    }));
+    const ids = new Set(targets), homes = new Set(targets.map((t) => this.windows.get(t)).filter(Boolean));
+    for (let n = -1; n !== ids.size;) { // what a page opened may have opened something itself
+      n = ids.size;
+      for (const t of tabs) if (homes.has(this.windows.get(t.targetId)) || ids.has(this.opener.get(t.targetId))) { ids.add(t.targetId); homes.add(this.windows.get(t.targetId)); }
     }
-    for (const t of tabs) this.known.add(t.targetId);
-    return at ? { target: at.targetId, url: at.url, title: at.title } : null;
+    const mine = tabs.filter((t) => ids.has(t.targetId));
+    // the browser lists its pages with the one used last on top
+    const order = mine.length < 2 ? mine.map((t) => t.targetId) : (await (await fetch(`http://127.0.0.1:${this.port}/json/list`, { signal: AbortSignal.timeout(3000) })).json()).map((t) => t.id);
+    const front = order.find((id) => mine.some((t) => t.targetId === id));
+    return mine.map((t) => ({ target: t.targetId, url: t.url, title: t.title, front: t.targetId === front }));
   }
   async read(target, max) { return this.run(target, readPage, max); }
-  async shot(target) { return Buffer.from((await this.call("Page.captureScreenshot", { format: "jpeg", quality: 70 }, await this.session(target), 8000)).data, "base64"); }
+  async shot(target) { return this.inside(target, async (s) => Buffer.from((await this.call("Page.captureScreenshot", { format: "jpeg", quality: 70 }, s, 8000)).data, "base64")); }
   async scroll(target, to) { return this.run(target, scrollPage, to); }
   async mark(target, text, color, name) { return this.run(target, findText, text, color, name); }
   /** Reads another page without taking the owner away from this one. */
-  async aside(url, max) {
+  async aside(url, max, check = () => {}) {
     const { targetId } = await this.call("Target.createTarget", { url, background: true });
-    try { await this.loaded(targetId); return await this.read(targetId, max); } finally { await this.close(targetId).catch(() => {}); }
+    this.behind.add(targetId);
+    try { const t = await this.loaded(targetId, 15000); if (!t) throw new Error("Target closed"); check(t); return await this.read(targetId, max); } finally { await this.close(targetId).catch(() => {}); this.behind.delete(targetId); }
   }
   stop() { this.ws?.close(); }
 }
+/** The page in between, where a web site finds out whether a human is there. */
+export const isCheck = (title) => /^(請稍候|请稍候|Just a moment|Attention Required|Verifying you are human|Checking your browser)/i.test(title);
 export const isGone = (e) => GONE.test(e.message);

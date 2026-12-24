@@ -7,6 +7,7 @@ import "./plain.mjs";
 import * as real from "../config.mjs";
 import { createApp } from "../server/app.mjs";
 
+export const NEVER = real.PAGE.never;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function until(fn, ms = 8000) {
   const end = Date.now() + ms;

@@ -97,7 +97,12 @@ input.rename { flex: none; height: 30px; padding: 0 10px; font-size: 14px; }
 .tag { font-size: 12px; font-weight: 400; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-left: 6px; color: var(--soft); }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 4px 14px; font-size: 13.5px; background: var(--sunk); border-bottom: 1px solid var(--line); }
 .banner.stop { background: var(--warn-bg); border-top: 1px solid var(--line); }
-.together { justify-content: flex-start; flex-wrap: wrap; gap: 2px 8px; } .together > span { flex: 1 1 220px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .together > span b { color: var(--go); margin-right: 4px; } .together small { margin-left: 10px; }
+.together { justify-content: flex-start; flex-wrap: wrap; gap: 2px 8px; } .together > span { flex: 1 1 220px; min-width: 0; } .together > span:empty { flex-basis: 0; } .together > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .together small { margin-left: 10px; }
+.together .fold { color: var(--go); font-weight: 600; } .together .fold::before { content: "▸"; display: inline-block; width: 1em; } .together .fold[aria-expanded=true]::before { content: "▾"; }
+.pagelist { list-style: none; margin: 0; padding: 4px 8px 6px 14px; font-size: 13.5px; background: var(--sunk); border-bottom: 1px solid var(--line); max-height: 34vh; overflow-y: auto; }
+.pagelist li { display: flex; align-items: center; gap: 8px; border-left: 2px solid transparent; padding-left: 8px; } .pagelist li[aria-current] { border-left-color: var(--go); }
+.pagelist li > b { min-width: 1.2em; font-weight: 400; color: var(--soft); text-align: right; } .pagelist li > button:first-of-type { flex: 1 1 45%; min-width: 45%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.pagelist small { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pagelist label { flex: none; display: flex; align-items: center; gap: 4px; color: var(--soft); } .pagelist .gone { flex: none; font-size: 15px; } .pagelist .gone:hover { color: var(--bad); text-decoration: none; }
 .together input:not([type=checkbox]) { flex: 1 1 200px; min-width: 0; padding: 4px 9px; } .together label { display: flex; align-items: center; gap: 4px; color: var(--soft); }
 
 .log { flex: 1; min-height: 120px; overflow-y: auto; list-style: none; padding: 10px 14px; overscroll-behavior: contain; }

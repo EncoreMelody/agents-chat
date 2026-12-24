@@ -62,7 +62,7 @@ export function readPage(max) {
     if (block) put(tag === "P" ? "\n\n" : "\n");
   }
   if (document.body) walk(document.body);
-  const tidy = (s) => s.replace(/[ \t\u00a0]+\n/g, "\n").replace(/\n[ \t]+(?!-)/g, "\n").replace(/\n{3,}/g, "\n\n").replaceAll("\u0001", " ").trim();
+  const tidy = (s) => s.replace(/[ \t\u00a0]+\n/g, "\n").replace(/\n[ \t]+(?!-)/g, "\n").replace(/^-[ \t]*$/gm, "").replace(/\n{3,}/g, "\n\n").replace(/^(- .*)\n\n(?=- )/gm, "$1\n").replaceAll("\u0001", " ").trim();
   const high = document.documentElement.scrollHeight - innerHeight;
   return {
     title: document.title, url: location.href, text: tidy(out.join("")), cut, links, view: flat(view.join(" ")).slice(0, 1500), selected: String(getSelection() ?? "").trim().slice(0, 6000),
@@ -110,9 +110,11 @@ export function findText(text, color, name) {
   const id = `agents-chat-${name}`;
   const marks = CSS.highlights.get(id) ?? new Highlight();
   marks.add(r); CSS.highlights.set(id, marks);
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(`::highlight(${id}) { background-color: color-mix(in srgb, ${color} 38%, #fff59a); color: #111; }`);
-  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  if (![...document.adoptedStyleSheets].some((x) => x.cssRules[0]?.selectorText === `::highlight(${id})`)) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`::highlight(${id}) { background-color: color-mix(in srgb, ${color} 38%, #fff59a); color: #111; }`);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  }
   r.startContainer.parentElement.scrollIntoView({ block: "center", behavior: "smooth" });
   return { found: true };
 }

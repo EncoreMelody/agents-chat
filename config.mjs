@@ -79,6 +79,7 @@ export const PREVIEW_ROOTS = local.PREVIEW_ROOTS ?? [`${HOME}/Documents`, `${HOM
 export const PAGE = {
   port: 18991,       // 橋接器和瀏覽器講話用的埠，只綁本機。要改的話，browser.ps1 開頭也要改成一樣
   chatWidth: 0.42,   // 並排時，群聊佔螢幕寬度的幾成
+  maxPages: 12,      // 一個房間最多同時開幾頁（每頁都吃記憶體）
   maxCollect: 10,    // 代理一次最多在背景讀幾個連結
   gapSec: 10,        // 背景讀連結時，每頁間隔幾秒（別讓網站以為在攻擊它）
   maxKB: 300,        // 一頁最多抓幾 KB 文字

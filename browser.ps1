@@ -5,7 +5,7 @@
 param([Parameter(Mandatory)][string]$Url)
 $ErrorActionPreference = 'Stop'
 $port = 18991                                    # the bridge talks to this browser here (this PC only). Same as PAGE.port in config.mjs
-$profileDir = "$env:LOCALAPPDATA\agents-chat\browser" # delete this folder to start clean again (close the window first)
+$profileDir = "$env:LOCALAPPDATA\agents-chat\chrome" # delete this folder to start clean again (close the window first)
 
 # Is it open already? Then bring that window to the front instead of opening a second one.
 try {

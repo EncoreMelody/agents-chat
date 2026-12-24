@@ -93,16 +93,23 @@ try {
   const [r1] = await ask(["agy"], "書上寫什麼？"); assert.match(r1, /^- title: 閱讀器$/m);
   await reader.close(); await bar.getByText("魚塭日報").waitFor();
 
-  // a second address goes to the same window, and the end
-  await here.getByRole("button", { name: "齊閱" }).click(); await here.getByLabel("要一起看的網址").fill(`${web}/two`); await page.keyboard.press("Enter");
-  await bar.getByText("第二頁").waitFor(); await page.setViewportSize({ width: 640, height: 800 }); await page.screenshot({ path: join(shots, "42-narrow.png") });
+  // a second address is one more page, in the list
+  await here.getByRole("button", { name: "齊閱", exact: true }).click(); await here.getByLabel("要一起看的網址").fill(`${web}/two`); await page.keyboard.press("Enter");
+  await bar.getByText("第二頁").waitFor(); await bar.getByRole("button", { name: "齊閱 2 頁" }).click();
+  const list = here.getByRole("list", { name: "齊閱的網頁" }), rows = list.getByRole("listitem"), front = list.locator("[aria-current]"); assert.equal(await rows.count(), 2); await front.getByText("第二頁").waitFor();
+  await list.getByRole("button", { name: "魚塭日報" }).click(); await front.getByText("魚塭日報").waitFor();
+  const looked = []; const [both] = await ask(["agy"], "比較這兩頁", async (a) => { looked.push(await asks(a, 1, { do: "look", page: Number(/^(\d+)\. 第二頁/m.exec(a.text)[1]) })); });
+  assert.match(both, /^- title: 魚塭日報$/m); assert.match(readFileSync(/^text: (\S+)/m.exec(looked[0])[1], "utf8"), /## 第二頁的內容/); await front.getByText("魚塭日報").waitFor();
+  await page.screenshot({ path: join(shots, "42-list.png") }); await page.setViewportSize({ width: 640, height: 800 }); await page.screenshot({ path: join(shots, "43-list-narrow.png") });
+  await rows.filter({ hasText: "第二頁" }).getByRole("button", { name: /移除/ }).click(); await until(async () => (await rows.count()) === 1); await until(() => ctx.pages().length === 3);
+  await bar.getByRole("button", { name: "齊閱 1 頁" }).click(); await until(async () => (await list.count()) === 0);
   await bar.getByRole("button", { name: "結束" }).click(); await until(async () => (await bar.count()) === 0);
-  await here.getByRole("button", { name: "齊閱" }).click(); await here.getByLabel("要一起看的網址").fill(`${base}`); await page.keyboard.press("Enter"); await page.getByText("這是群聊自己的網頁").waitFor();
+  await here.getByRole("button", { name: "齊閱", exact: true }).click(); await here.getByLabel("要一起看的網址").fill(`${base}`); await page.keyboard.press("Enter"); await page.getByText("這是群聊自己的網頁").waitFor();
   const [none] = await ask(["agy"], "還看得到嗎？"); assert.ok(!none.includes("齊閱"));
   // the owner closes the window by hand
-  await here.getByRole("button", { name: "齊閱" }).click().catch(() => {}); await fetch(`${x.base}/api/page`, { method: "POST", headers: { "x-chat-token": p.token }, body: JSON.stringify({ do: "open", room, url: `${web}/two` }) });
+  await here.getByRole("button", { name: "齊閱", exact: true }).click().catch(() => {}); await fetch(`${x.base}/api/page`, { method: "POST", headers: { "x-chat-token": p.token }, body: JSON.stringify({ do: "open", room, url: `${web}/two` }) });
   await until(() => ctx.pages().find((q) => q.url() === `${web}/two`)).then((q) => q.close()); await here.getByText("齊閱的視窗關掉了").waitFor();
-  assert.deepEqual(errors.filter((e) => !/status of 400/.test(e)), []); console.log("ok: drop, read, select, free, mark, scroll, open, collect, reader, end");
+  assert.deepEqual(errors.filter((e) => !/status of 400/.test(e)), []); console.log("ok: drop, read, select, free, mark, scroll, open, collect, reader, list, remove, end");
 } catch (e) { console.log("bridge:", x?.logs.slice(-6)); throw e; } finally {
   p?.c.end(true); await browser?.close().catch(() => {}); await x?.app.close(); site.close(); chrome.stop();
   proc.kill(); await sleep(800); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { console.log("left behind:", profile); }

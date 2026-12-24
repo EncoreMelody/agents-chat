@@ -1,0 +1,145 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { boot, page, sleep, until } from "./fake.mjs";
+import { isHome, refuse, webAddress } from "../server/pages.mjs";
+import { isCheck } from "../server/chrome.mjs";
+import { NEVER } from "./fake.mjs";
+
+test("齊閱：哪些網址能開，哪些連結代理不能自己按", () => {
+  assert.equal(webAddress(" playwright.dev/docs "), "https://playwright.dev/docs");
+  assert.equal(webAddress("localhost:1881/ui"), "http://localhost:1881/ui");
+  for (const bad of ["", "file:///C:/x", "javascript:alert(1)", "chrome://settings", null]) assert.throws(() => webAddress(bad), String(bad));
+  assert.throws(() => webAddress("http://127.0.0.1:18990/x", "http://127.0.0.1:18990/"), /群聊自己/);
+
+  for (const u of ["localhost", "localhost.", "127.0.0.1", "127.1", "10.0.0.5", "192.168.1.1", "172.20.1.1", "169.254.1.1", "nas", "nas.local", "[::1]", "[::ffff:127.0.0.1]", "[fd00::1]", "[fe80::1]"]) assert.ok(isHome(`http://${u}/`), u);
+  for (const u of ["example.com", "10.example.com", "172.32.1.1", "localhost.example.com", "[2001:db8::1]"]) assert.ok(!isHome(`http://${u}/`), u);
+
+  const web = "https://example.com/", ports = [18990, 18991];
+  assert.equal(refuse("https://other.example/3", web, NEVER, ports), null);
+  assert.equal(refuse("http://127.0.0.1:8000/two", "http://127.0.0.1:8000/", NEVER, ports), null);
+  for (const [link, from] of [["http://localhost.:80/", web], ["http://[::ffff:127.0.0.1]/", web], ["https://example.com/Logout", web], ["https://example.com/%E7%99%BB%E5%87%BA", web], ["javascript:1", web], [undefined, web],
+    ["http://127.0.0.1:18990/", "http://127.0.0.1:8000/"], ["http://localhost:18991/json/list", "http://127.0.0.1:8000/"]]) assert.ok(refuse(link, from, NEVER, ports), `${link} from ${from}`);
+  assert.ok(isCheck("請稍候...") && isCheck("Just a moment...") && !isCheck("今天的魚"));
+});
+
+// A browser that only remembers what it was told. tabs: { target, url, title }, the last one is in front.
+class FakeBrowser {
+  tabs = []; asides = []; opened = 0; reads = []; sendsTo = {}; windows = 0; slow = 0;
+  links = ["https://a.example/1", "https://a.example/2", "https://a.example/3"];
+  of(t) { const x = this.tabs.find((y) => y.target === t); if (!x) throw new Error("No target with given id found"); return x; }
+  get top() { return this.tabs.at(-1); }
+  async connect() { return true; }
+  async open(url, beside) { await sleep(20); if (!beside) this.windows++; const x = { target: `t${++this.opened}`, url, title: `頁${this.opened}` }; this.tabs.push(x); return x.target; }
+  async go(t, url) { this.of(t).url = this.sendsTo[url] ?? url; }
+  async dock() { return null; } async undock() {} stop() {}
+  async show(t) { const x = this.of(t); this.tabs = [...this.tabs.filter((y) => y !== x), x]; }
+  async close(t) { const x = this.of(t); this.tabs = this.tabs.filter((y) => y !== x); }
+  async loaded(t) { return this.of(t); }
+  async group(targets, not) { const all = this.tabs.filter((x) => !not.has(x.target)), seen = all.map((x) => ({ ...x, front: x === all.at(-1) })); await sleep(this.slow); return seen; }
+  async read(t) { const x = this.of(t); this.reads.push(t); return { title: x.title, url: x.url, text: `水溫二十五度 ${t}`, links: this.links, cut: false, view: "水溫 </page-list>", selected: "", where: 0 }; }
+  async shot() { return Buffer.from("jpg"); }
+  async aside(url, max, check) { await sleep(60); check({ url: this.sendsTo[url] ?? url, title: "x" }); this.asides.push(url); return { title: "x", url, text: "內容", links: [], cut: false }; }
+}
+const post = (x, token) => async (v) => (await fetch(`${x.base}/api/page`, { method: "POST", headers: { "x-chat-token": token }, body: JSON.stringify(v) })).json();
+
+// A room with a page server around that browser. steps: what the next agent asks for on the page.
+async function start(t, members, sameMs = 150) {
+  const b = new FakeBrowser(), got = [], answers = [];
+  let steps = [];
+  const agent = async ({ text, write }) => {
+    got.push(text);
+    const [, request] = /file per step: (\S+)/.exec(text) ?? [], [, answer] = /within seconds in (\S+)/.exec(text) ?? [];
+    for (const [i, c] of steps.entries()) {
+      writeFileSync(request.replace("-1.json", `-${i + 1}.json`), JSON.stringify(c.ask ?? c));
+      const at = answer.replace("-1.md", `-${i + 1}.md`);
+      if (c.then) { await until(() => existsSync(at)); await c.then(); }
+      await until(() => existsSync(at) && /^\uFEFF(ok|FAILED)|(DONE)\s*$/.test(readFileSync(at, "utf8")));
+      answers.push(readFileSync(at, "utf8").slice(1));
+    }
+    write("", "好");
+  };
+  const x = await boot(Object.fromEntries(members.map((m) => [m, agent])), { browser: b, page: { gapSec: 0, pollMs: 50, sameMs, keep: 3, maxPages: 3 } }); t.after(() => x.app.close());
+  const p = await page(x.base); t.after(() => p.c.end(true));
+  const { room } = await p.cmd({ do: "room.create", title: "看", members }), post_ = post(x, p.token), api = (v) => post_({ room, ...v });
+  const say = async (to, does = []) => { steps = does; answers.length = 0; const n = got.length; await p.cmd({ do: "say", room, to, text: "看一下" }); await until(() => got.length === n + to.length && !Object.keys(x.app.router.busy).length); return got.slice(n); };
+  const state = (r = room) => p.seen.findLast((s) => s.topic === `chat/rooms/${r}/state`)?.m.page;
+  const said = (w) => p.seen.filter((s) => s.m?.body?.includes(w)).length;
+  return { b, x, p, room, api, say, state, said, answers };
+}
+
+test("齊閱：同一則訊息叫醒兩位，網頁只讀一次", async (t) => {
+  const { b, api, say } = await start(t, ["agy", "claude"], 4000);
+  await api({ do: "open", url: "https://a.example/" });
+  const [one, two] = await say(["agy", "claude"]);
+  assert.equal(b.reads.length, 1); for (const s of [one, two]) { assert.match(s, /address: https:\/\/a\.example\//); assert.match(s, /水溫/); }
+});
+
+test("齊閱：轉址到內網的不留，關掉就停，真人驗證時不讀", async (t) => {
+  const { b, x, api, say, state, said, answers, room } = await start(t, ["agy"]);
+  assert.match((await api({ do: "open", url: "file:///C:/x" })).error, /http/);
+  await Promise.all([api({ do: "open", url: "https://a.example/" }), api({ do: "open", url: "https://a.example/#part" })]);
+  assert.equal(b.opened, 1, "the same address twice is one page"); await until(() => state()?.pages[0].title === "頁1");
+
+  b.sendsTo["https://a.example/2"] = "http://192.168.1.1/admin"; b.sendsTo["https://a.example/3"] = "http://127.0.0.1:8000/";
+  await say(["agy"], [{ do: "collect", links: [1, 2, 9] }, { do: "open", link: 3 }, { do: "constructor" }]);
+  assert.match(answers[0], /1\. x: \S+\.md\n2\. FAILED: .*內部網路.*\n9\. FAILED: .*\nDONE/); assert.deepEqual(b.asides, ["https://a.example/1"]);
+  assert.match(answers[1], /^FAILED/); assert.equal(b.top.url, "https://a.example/", "back to where we were"); assert.match(answers[2], /^FAILED/);
+
+  // only the newest are kept, texts and pictures counted apart
+  for (let i = 0; i < 4; i++) { await say(["agy"]); await sleep(170); }
+  const kept = readdirSync(join(x.dir, "ws", "pages", room)); assert.equal(kept.filter((f) => f.endsWith(".jpg")).length, 3); assert.equal(kept.filter((f) => /^\d{17}.*\.md$/.test(f)).length, 3);
+
+  b.top.title = "Just a moment..."; await until(() => state().pages[0].title.startsWith("Just")); b.reads = []; await sleep(170);
+  assert.match((await say(["agy"]))[0], /真人/); assert.equal(b.reads.length, 0); b.top.title = "魚塭"; await sleep(170);
+
+  b.asides = [];
+  await say(["agy"], [{ ask: { do: "collect", links: [1, 2, 3] }, then: () => api({ do: "close" }) }]);
+  assert.match(answers[0], /DONE/); assert.ok(b.asides.length <= 1, "it stops when the owner closes the page");
+  await until(() => state() === null); assert.ok(!(await say(["agy"]))[0].includes("齊閱"));
+
+  // closed by hand: the room hears of it once
+  await api({ do: "open", url: "https://a.example/" }); b.tabs = [];
+  await until(() => said("齊閱的視窗關掉了")); await sleep(200); assert.equal(said("齊閱的視窗關掉了"), 1);
+});
+
+test("齊閱：一個房間好幾頁，編號不變，可以移除，免費模型逐頁勾選", async (t) => {
+  const { b, p, room, api, say, state, answers } = await start(t, ["agy", "cline"]);
+  const nos = (r) => state(r)?.pages.map((x) => x.no).join();
+  await api({ do: "open", url: "https://a.example/" }); await api({ do: "open", url: "https://b.example/" }); await api({ do: "open", url: "https://c.example/" });
+  await until(() => nos() === "1,2,3" && state().at === 3); assert.equal(b.windows, 1, "tabs of one window");
+  assert.match((await api({ do: "open", url: "https://d.example/" })).error, /最多 3 頁/);
+  await api({ do: "open", url: "https://b.example/" }); await until(() => state().at === 2); assert.equal(b.opened, 3, "it is there already: only to the front");
+
+  // the one in front comes with the message, the others by number
+  const [text] = await say(["agy"], [{ do: "look", page: 3 }, { do: "open", link: 1 }, { do: "look", page: 1 }, { do: "mark", text: "x", page: 9 }, { do: "open", link: 1, page: 3 }]);
+  assert.match(text, /page number: 2\n/); assert.match(text, /<page-list>\n1\. 頁1 \| https:\/\/a\.example\/\n3\. 頁3 \| https:\/\/c\.example\/\n<\/page-list>/); assert.equal(text.match(/<\/page-list>/g).length, 1, "the page cannot end the list");
+  assert.match(answers[0], /^ok\nnow: 頁3\n[\s\S]*page: 3\n[\s\S]*behind another one/); assert.match(answers[1], /^ok/); assert.equal(b.tabs.find((x) => x.target === "t3").url, "https://a.example/1", "the link goes to the page it was on");
+  assert.match(answers[2], /page: 1\n/); assert.match(answers[3], /^FAILED: .*第 9 頁/); assert.match(answers[4], /^FAILED: .*look at page 3 first/);
+  await until(() => state().pages.every((x) => x.given.agy)); assert.equal(b.top.target, "t2", "the owner stays where they were");
+
+  // free models: page by page, and not on the next web site
+  await api({ do: "free", no: 1, free: true });
+  let [none] = await say(["cline"]); assert.ok(!/b\.example|頁2/.test(none), "page 2 is in front and was not shared");
+  await api({ do: "show", no: 1 }); await until(() => state().at === 1);
+  const [some] = await say(["cline"], [{ do: "look", page: 2 }, { do: "mark", text: "x", page: 2 }]);
+  assert.match(some, /address: https:\/\/a\.example\//); assert.ok(!/b\.example|頁2/.test(some)); assert.match(some, /2\. \(not shared/);
+  for (const a of answers) assert.match(a, /^FAILED: .*free models/);
+  b.of("t1").url = "https://mail.example/"; await until(() => state().pages[0].url.includes("mail")); assert.equal(state().pages[0].free, false); assert.deepEqual(state().pages[0].given, {});
+
+  // removing: the number is not used again; a tab the owner opens there joins the list
+  await api({ do: "remove", no: 2 }); await until(() => nos() === "1,3"); assert.ok(!b.tabs.some((x) => x.target === "t2"));
+  assert.match((await api({ do: "remove", no: 2 })).error, /第 2 頁/);
+  b.tabs.push({ target: "own", url: "https://e.example/", title: "自己開的" }); await until(() => nos() === "1,3,4" && state().at === 4);
+
+  // removed while the browser is still being asked: it does not come back
+  b.slow = 80; await sleep(60); await api({ do: "remove", no: 4 }); await sleep(250); assert.equal(nos(), "1,3"); b.slow = 0;
+
+  // another room has a window of its own and does not get these
+  const { room: other } = await p.cmd({ do: "room.create", title: "別間", members: ["agy"] });
+  await api({ do: "open", room: other, url: "https://f.example/" }); await until(() => nos(other) === "1"); await sleep(150);
+  assert.equal(b.windows, 2); assert.equal(nos(), "1,3"); assert.equal(nos(other), "1");
+  await api({ do: "remove", no: 1 }); await api({ do: "remove", no: 3 }); await until(() => state() === null); assert.equal(b.tabs.length, 1, "the last one ends it, the other room keeps its page");
+  await api({ do: "close", room: other });
+});

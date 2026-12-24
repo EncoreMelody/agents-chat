@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { useBus, command } from "./bus.js";
 import { stateWord } from "./words.js";
 import { setOpener } from "./files.js";
+import { remember } from "./remember.js";
 import Room from "./Room.jsx";
 import Preview from "./Preview.jsx";
 import Ask from "./Ask.jsx";
@@ -87,11 +88,6 @@ function Rename({ room, close, fail }) {
     onBlur={() => end(true)} onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === "Enter") end(true); if (e.key === "Escape") end(false); }} />;
 }
 
-const remember = (key, start) => {
-  const [v, set] = useState(() => { try { return JSON.parse(localStorage.getItem(key)) ?? start; } catch { return start; } });
-  useEffect(() => { localStorage.setItem(key, JSON.stringify(v)); }, [v]);
-  return [v, set];
-};
 function useMedia(q) {
   const [on, set] = useState(() => matchMedia(q).matches);
   useEffect(() => { const m = matchMedia(q), f = () => set(m.matches); f(); m.addEventListener("change", f); return () => m.removeEventListener("change", f); }, [q]);

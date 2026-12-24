@@ -3,12 +3,13 @@
 // taken at the moment it is woken, and may ask for a few harmless things: look again, scroll, mark words, follow a link.
 import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { isGone } from "./chrome.mjs";
+import { isCheck, isGone } from "./chrome.mjs";
 
 const slash = (p) => p.replaceAll("\\", "/");
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-const host = (u) => { try { return new URL(u).hostname; } catch { return ""; } };
-export const isHome = (u) => /^(localhost|\[::1\]|0\.0\.0\.0|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host(u)) || !host(u).includes(".");
+const host = (u) => { try { return new URL(u).hostname.replace(/\.$/, ""); } catch { return ""; } };
+/** This PC, or a machine in the house. */
+export const isHome = (u) => (/^\d+(\.\d+){3}$/.test(host(u)) && /^(0|10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(host(u))) || /^\[(::1?\]|::ffff:|f[cd]|fe[89ab])/i.test(host(u)) || host(u) === "localhost" || /\.(localhost|local|lan|internal|home\.arpa)$/i.test(host(u)) || !/[.:]/.test(host(u));
 
 /** An address the owner may open here. */
 export function webAddress(v, own = "") {
@@ -22,69 +23,129 @@ export function webAddress(v, own = "") {
   return u.href;
 }
 /** May an agent follow this link by itself? The words are in PAGE.never of config.mjs. */
-export function refuse(link, from, never) {
+export function refuse(link, from, never, ports = []) {
   if (!link) return "這一頁沒有這個編號的連結";
+  if (!/^https?:/i.test(link)) return "只能開 http 或 https 的連結";
+  if (isHome(link) && ports.includes(Number(new URL(link).port))) return "這是群聊自己的網頁，沒有開"; // also from another page of this PC
   if (isHome(link) && !isHome(from)) return "這個連結指向這台電腦或內部網路，沒有開";
   let words; try { words = decodeURIComponent(link).toLowerCase(); } catch { words = link.toLowerCase(); }
   const bad = never.find((w) => words.includes(w));
   return bad ? `這個連結看起來會改變東西（${bad}），沒有開。請主人自己按` : null;
 }
 
+const bare = (u) => u.split("#")[0];
+
+// A room has one window beside the chat, and every page is a tab in it:
+//   rooms[room] = { next, at, dock, pages: [{ no, target, url, title, free, given: { agent: time } }] }
+// no: the number the owner and the agents call it by. It stays, also when others are removed.  at: the one in front.
 export class Pages {
   /** say(room, text): a line in the room.  changed(): the state of a room is different now. */
   constructor({ dir, chrome, settings, saved = {}, own = () => "", say, changed, log }) {
-    Object.assign(this, { dir, chrome, settings, own, say, changed, log, rooms: saved, looks: new Map(), polling: false, nextPoll: 0, collecting: false });
+    const rooms = Object.fromEntries(Object.entries(saved).filter(([, r]) => r.pages?.length));
+    Object.assign(this, { dir, chrome, settings, own, say, changed, log, rooms, looks: new Map(), polling: false, nextPoll: 0, collecting: false, line: Promise.resolve() });
   }
   has(room) { return Object.hasOwn(this.rooms, room); }
-  state(room) { const p = this.rooms[room]; return p ? { url: p.url, title: p.title, free: p.free, given: p.given } : null; }
+  state(room) { const r = this.rooms[room]; return r ? { at: r.at, pages: r.pages.map(({ no, url, title, free, given }) => ({ no, url, title, free, given })) } : null; }
   saved() { return this.rooms; }
-  page(room) { if (!this.has(room)) throw new Error("這個房間沒有開著齊閱"); return this.rooms[room]; }
+  /** Page number no, or the one in front. */
+  page(room, no = undefined) {
+    if (!this.has(room)) throw new Error("這個房間沒有開著齊閱");
+    const r = this.rooms[room], p = r.pages.find((x) => x.no === (no ?? r.at));
+    if (!p) throw new Error(`齊閱裡沒有第 ${no ?? r.at} 頁`);
+    return p;
+  }
+  add(r, target, url, title = "") {
+    const known = r.pages.find((x) => x.target === target);
+    if (known) return known;
+    const p = { no: r.next++, target, url, title, free: false, given: {} };
+    r.pages.push(p);
+    return p;
+  }
 
   // ---- the owner ----
-  async open(room, address) {
+  open(room, address) { // one after the other: two at once would leave a window behind that nobody knows
     const url = webAddress(address, this.own());
-    const old = this.rooms[room];
-    if (old && await this.now(room)) {
-      await this.chrome.go(old.target, url);
-      await this.chrome.show(old.target).catch(() => {});
+    const done = this.line.then(() => this.start(room, url));
+    this.line = done.catch(() => {});
+    return done;
+  }
+  no(link, from) { return refuse(link, from, this.settings.never, [this.settings.port, Number(new URL(this.own() || "http://x:0").port)]); }
+  async start(room, url) {
+    const front = await this.now(room);
+    let r = this.rooms[room], p;
+    if (front) {
+      p = r.pages.find((x) => bare(x.url) === bare(url));
+      if (p) { await this.chrome.show(p.target); await this.now(room); return; } // it is here already
+      if (r.pages.length >= this.settings.maxPages) throw new Error(`齊閱最多 ${this.settings.maxPages} 頁，先移除幾頁再加`);
+      p = this.add(r, await this.chrome.open(url, front.target), url);
     } else {
       const target = await this.chrome.open(url);
-      this.rooms[room] = { target, url, title: "", free: false, given: {}, dock: null };
-      try { this.rooms[room].dock = await this.chrome.dock(target); } catch (e) { this.log(`the windows were not placed side by side: ${e.message}`); }
+      r = this.rooms[room] = { next: 1, at: 1, dock: r?.dock ?? null, pages: [] };
+      p = this.add(r, target, url);
+      try { await this.beside(r, target); } catch (e) { this.log(`the windows were not placed side by side: ${e.message}`); }
     }
-    this.looks.delete(room);
-    this.rooms[room].given = {};
+    r.at = p.no; // a new page opens in front
     this.changed();
-    await this.chrome.loaded(this.rooms[room].target);
+    await this.chrome.loaded(p.target);
     await this.now(room);
-    if (this.has(room)) this.say(room, `主人開了齊閱：${this.rooms[room].title || url}\n${this.rooms[room].url}`);
+    if (!r.pages.includes(p)) return; // closed again in the meantime
+    const which = r.pages.length > 1 ? `主人在齊閱加了第 ${p.no} 頁` : "主人開了齊閱";
+    this.say(room, isCheck(p.title) ? `${which}：${url}\n網站要先確認你是真人。請在網頁視窗完成驗證，之後再 @ 代理` : `${which}：${p.title || url}\n${p.url}`);
   }
-  async show(room) {
-    const p = this.page(room);
+  /** The chat and the window next to each other. Remembers where the chat was before. */
+  async beside(r, target) {
+    const d = await this.chrome.dock(target);
+    if (d) r.dock = { was: r.dock?.was ?? d.was, ours: d.ours };
+  }
+  async show(room, no) {
     if (!await this.now(room)) throw new Error("那個視窗已經關掉了");
-    const d = await this.chrome.dock(p.target);
-    if (d && !p.dock) p.dock = d; else if (d) p.dock.ours = d.ours;
+    const p = this.page(room, no);
+    if (no === undefined) await this.beside(this.rooms[room], p.target);
     await this.chrome.show(p.target);
+    await this.now(room);
   }
-  setFree(room, free) { this.page(room).free = Boolean(free); this.changed(); }
+  setFree(room, no, free) { this.page(room, no).free = Boolean(free); this.changed(); }
+  async remove(room, no) {
+    const p = this.page(room, no), r = this.rooms[room];
+    if (r.pages.length === 1) return this.close(room);
+    r.pages = r.pages.filter((x) => x !== p);
+    if (r.at === p.no) r.at = r.pages.at(-1).no; // until the browser tells which one it shows now
+    this.changed();
+    await this.shut(p);
+    await this.now(room);
+  }
   async close(room) {
-    const p = this.page(room);
+    this.page(room);
+    const r = this.rooms[room];
     delete this.rooms[room];
-    this.looks.delete(room);
     this.changed();
     if (!await this.chrome.connect().catch(() => false)) return;
-    await this.chrome.close(p.target).catch((e) => { if (!isGone(e)) throw e; });
-    if (p.dock) await this.chrome.undock(p.dock).catch(() => {});
+    for (const p of r.pages) await this.shut(p);
+    if (r.dock) await this.chrome.undock(r.dock).catch(() => {});
   }
+  async shut(p) { try { await this.chrome.close(p.target); } catch (e) { if (!isGone(e)) throw e; } }
 
-  // ---- where the window is now ----
+  // ---- what is in the window now ----
+  /** Gives the page in front, or null when the window is closed. */
   async now(room) {
-    const p = this.rooms[room];
-    if (!p) return null;
-    const at = await this.chrome.now(p.target);
-    if (!at) return null;
-    if (at.target !== p.target || at.url !== p.url || at.title !== p.title) { if (at.url !== p.url) this.looks.delete(room); Object.assign(p, at); this.changed(); }
-    return at;
+    const r = this.rooms[room];
+    if (!r) return null;
+    const asked = [...r.pages], others = new Set(Object.values(this.rooms).flatMap((x) => (x === r ? [] : x.pages.map((p) => p.target))));
+    const there = await this.chrome.group(asked.map((p) => p.target), others);
+    if (this.rooms[room] !== r || !there.length) return null;
+    const before = JSON.stringify(this.state(room));
+    r.pages = r.pages.filter((p) => !asked.includes(p) || there.some((t) => t.target === p.target));
+    for (const t of there) {
+      if (asked.some((p) => p.target === t.target) && !r.pages.some((p) => p.target === t.target)) continue; // removed just now
+      const p = this.add(r, t.target, t.url, t.title);
+      if (bare(p.url) !== bare(t.url)) p.given = {};
+      if (host(p.url) !== host(t.url)) p.free = false; // another web site: the owner decides again
+      p.url = t.url; p.title = t.title;
+      if (t.front) r.at = p.no;
+    }
+    if (!r.pages.some((p) => p.no === r.at)) r.at = r.pages.at(-1)?.no;
+    if (JSON.stringify(this.state(room)) !== before) this.changed();
+    return r.pages.find((p) => p.no === r.at) ?? null;
   }
   async poll(time) {
     if (this.polling || time < this.nextPoll || !Object.keys(this.rooms).length) return;
@@ -93,13 +154,13 @@ export class Pages {
       for (const room of Object.keys(this.rooms)) {
         let there = true;
         try { there = await this.now(room); } catch (e) { if (!isGone(e)) continue; there = null; }
-        const p = this.rooms[room];
-        if (there || !p) { if (p) p.missing = 0; continue; }
-        if ((p.missing = (p.missing ?? 0) + 1) < 2) continue; // between two tabs
+        const r = this.rooms[room];
+        if (there || !r) { if (r) r.missing = 0; continue; }
+        if ((r.missing = (r.missing ?? 0) + 1) < 2) continue; // between two tabs
         delete this.rooms[room];
         this.say(room, "齊閱的視窗關掉了");
         this.changed();
-        if (p.dock && await this.chrome.connect().catch(() => false)) await this.chrome.undock(p.dock).catch(() => {});
+        if (r.dock && await this.chrome.connect().catch(() => false)) await this.chrome.undock(r.dock).catch(() => {});
       }
     } finally { this.polling = false; this.nextPoll = Date.now() + this.settings.pollMs; }
   }
@@ -111,7 +172,7 @@ export class Pages {
     const path = join(dir, name);
     writeFileSync(path, data);
     const all = readdirSync(dir).sort(); // our own names, oldest first
-    const old = [/^\d{17}[\w-]*\.(md|jpg)$/, /^w-[a-z0-9-]+\.md$/].flatMap((mine) => all.filter((f) => mine.test(f)).slice(0, -this.settings.keep));
+    const old = [/^\d{17}[\w-]*\.md$/, /^\d{17}\.jpg$/, /^w-[a-z0-9-]+\.md$/].flatMap((mine) => all.filter((f) => mine.test(f)).slice(0, -this.settings.keep));
     for (const f of old) try { unlinkSync(join(dir, f)); } catch { /* somebody reads it */ }
     return slash(path);
   }
@@ -128,31 +189,46 @@ ${page.text || "(no text: it may be drawn as a picture, look at the picture)"}${
 ${list || "(none)"}
 `;
   }
-  /** Everybody who is woken by the same message sees the same. */
-  look(room, again = false) {
-    const known = this.looks.get(room);
+  /** Everybody who is woken by the same message sees the same. no: another page than the one in front. */
+  async look(room, no = undefined, again = false) {
+    if (!await this.now(room)) throw new Error("視窗已經關掉了");
+    const p = this.page(room, no), key = `${room} ${p.no} ${bare(p.url)}`, known = this.looks.get(key);
     if (known && !again && Date.now() - known.at < this.settings.sameMs) return known.result;
-    const result = this.take(room);
-    this.looks.set(room, { at: Date.now(), result });
-    result.catch(() => { if (this.looks.get(room)?.result === result) this.looks.delete(room); });
+    for (const [k, l] of this.looks) if (Date.now() - l.at > this.settings.sameMs) this.looks.delete(k);
+    const result = this.take(room, p);
+    this.looks.set(key, { at: Date.now(), result });
+    result.catch(() => { if (this.looks.get(key)?.result === result) this.looks.delete(key); });
     return result;
   }
-  async take(room) {
-    if (!await this.now(room)) throw new Error("視窗已經關掉了");
-    const { target } = this.page(room);
-    const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 17);
-    const page = await this.chrome.read(target, this.settings.maxKB * 1024);
-    const picture = await this.chrome.shot(target).then((b) => this.write(room, `${stamp}.jpg`, b), () => null);
-    return { ...page, file: this.write(room, `${stamp}.md`, this.file(page)), picture };
+  async take(room, p) {
+    if (isCheck(p.title)) throw new Error("網站正在確認是不是真人，要等主人在網頁視窗完成驗證");
+    const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 17), front = p.no === this.rooms[room].at;
+    const page = await this.chrome.read(p.target, this.settings.maxKB * 1024);
+    const picture = front ? await this.chrome.shot(p.target).then((b) => this.write(room, `${stamp}.jpg`, b), () => null) : null; // a tab behind has no picture
+    return { ...page, no: p.no, file: this.write(room, `${stamp}-page${p.no}.md`, this.file(page)), picture };
   }
-  given(room, name) { const p = this.rooms[room]; if (p) { p.given[name] = Date.now(); this.changed(); } }
+  given(room, no, name) { const p = this.rooms[room]?.pages.find((x) => x.no === no); if (p) { p.given[name] = Date.now(); this.changed(); } }
+  /** The other pages, for an agent. A free model only hears that there are some. */
+  others(room, no, free) {
+    const all = (this.rooms[room]?.pages ?? []).filter((p) => p.no !== no);
+    return all.map((p) => (free && !p.free ? `${p.no}. (not shared with free models)` : `${p.no}. ${p.title.replace(/\s+/g, " ").slice(0, 160)} | ${p.url.slice(0, 300)}`)).join("\n");
+  }
 
   // ---- what an agent may do. look: what it saw last, that is where the link numbers come from ----
   async act(room, look, c, who, answer) {
-    const p = this.page(room);
-    const here = () => `now: ${this.rooms[room]?.title ?? ""}\naddress: ${this.rooms[room]?.url ?? ""}`;
-    const fresh = async (head) => { const l = await this.look(room, true); answer(`${head}\n${here()}\ntext: ${l.file}\npicture: ${l.picture ?? "(none)"}${l.where == null ? "" : `\nposition: ${l.where}%`}\n\non the screen: ${l.view}`, true); return l; };
     if (!await this.now(room)) throw new Error("齊閱的視窗已經關掉了");
+    const mine = (no) => { const p = this.page(room, no); if (who.free && !p.free) throw new Error("this page is not shared with free models; the owner can tick 「免費模型也能看」 for it"); return p; };
+    if (c.page !== undefined && !Number.isInteger(c.page)) throw new Error('"page" is the number of a page');
+    const p = mine(c.page ?? look.no);
+    if (["open", "collect"].includes(c.do) && p.no !== look.no) throw new Error(`link numbers belong to the page you saw last (${look.no}); look at page ${p.no} first`);
+    const here = () => `now: ${p.title}\naddress: ${p.url}\npage: ${p.no}`;
+    const fresh = async (head) => {
+      const l = await this.look(room, p.no, true);
+      mine(p.no); // it may be on another web site now
+      this.given(room, p.no, who.name);
+      answer(`${head}\n${here()}\ntext: ${l.file}\npicture: ${l.picture ?? (this.rooms[room]?.at === p.no ? "(none)" : "(none, this page is behind another one)")}${l.where == null ? "" : `\nposition: ${l.where}%`}\n\non the screen: ${l.view}`);
+      return l;
+    };
     if (c.do === "look") return fresh("ok");
     if (c.do === "scroll") {
       if (!["up", "down", "top", "bottom"].includes(c.to)) throw new Error('scroll needs "to": up, down, top or bottom');
@@ -163,15 +239,17 @@ ${list || "(none)"}
       if (typeof c.text !== "string" || !c.text.trim() || c.text.length > 500) throw new Error('mark needs "text": exact words from the page, 500 letters at most');
       const r = await this.chrome.mark(p.target, c.text, who.color, who.name);
       if (!r.found) throw new Error("these words are not on the page as written; copy a shorter piece from one paragraph");
-      return answer(`ok, marked in your colour, the owner sees it\n${here()}`, true);
+      return answer(`ok, marked in your colour, the owner sees it\n${here()}`);
     }
     if (c.do === "open") {
-      const link = look.links[c.link - 1], no = refuse(link, look.url, this.settings.never);
+      const link = look.links[c.link - 1], no = this.no(link, look.url);
       if (no) throw new Error(no);
       await this.chrome.go(p.target, link);
-      await this.chrome.loaded(p.target);
+      const at = await this.chrome.loaded(p.target);
+      const wrong = at && this.no(at.url, look.url); // it was sent on to somewhere else
+      if (wrong) { await this.chrome.go(p.target, look.url); throw new Error(wrong); }
       const l = await fresh("ok");
-      this.say(room, `${who.label} 把齊閱翻到：${l.title || l.url}`);
+      this.say(room, `${who.label} 把齊閱${this.rooms[room]?.pages.length > 1 ? `第 ${p.no} 頁` : ""}翻到：${l.title || l.url}`);
       return l;
     }
     if (c.do === "collect") {
@@ -179,17 +257,23 @@ ${list || "(none)"}
       if (!wants.length || wants.length > max) throw new Error(`collect needs "links": 1 to ${max} link numbers`);
       if (this.collecting) throw new Error("another collection is running, try again later");
       this.collecting = true;
-      const lines = [];
-      const tell = (end) => answer(`${lines.join("\n")}\n${end}`, end === "DONE");
+      const lines = [], open = () => this.rooms[room]?.pages.includes(p);
+      const tell = (end) => answer(`${lines.join("\n")}\n${end}`);
       try {
         this.say(room, `${who.label} 在背景讀 ${wants.length} 個連結（每頁間隔 ${this.settings.gapSec} 秒），你的視窗不會動`);
         for (const [i, n] of wants.entries()) {
-          const link = look.links[n - 1], no = refuse(link, look.url, this.settings.never);
+          const link = look.links[n - 1], no = this.no(link, look.url);
+          if (!open()) { lines.push("(stopped: the owner closed the page)"); break; }
           if (no) { lines.push(`${n}. FAILED: ${no}`); continue; }
           tell(`(working on link ${n}, ${wants.length - i} left; look here again in ${this.settings.gapSec} seconds)`);
           if (i) await pause(this.settings.gapSec * 1000);
+          if (!open()) { lines.push("(stopped: the owner closed the page)"); break; }
           try {
-            const page = await this.chrome.aside(link, this.settings.maxKB * 1024);
+            const page = await this.chrome.aside(link, this.settings.maxKB * 1024, (t) => {
+              if (isCheck(t.title)) throw new Error("the web site wants a human here, ask the owner to open it");
+              const wrong = this.no(t.url, look.url);
+              if (wrong) throw new Error(wrong);
+            });
             const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 17);
             lines.push(`${n}. ${page.title.replace(/\s+/g, " ").slice(0, 120)}: ${this.write(room, `${stamp}-link${n}.md`, this.file(page))}`);
           } catch (e) { lines.push(`${n}. FAILED: ${e.message}`); }

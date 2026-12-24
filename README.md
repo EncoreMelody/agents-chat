@@ -16,6 +16,7 @@ Terminal agents are good at work and bad at being watched: every one lives in it
 - **Hand-offs have a limit.** Agents can `@` each other, six times per thread by default; then the room stops and waits for you to press Continue.
 - **Permission prompts come to the page.** When a terminal asks "may I run this?", the question shows up next to the room. The bridge checks that the terminal still shows the same question before it presses anything.
 - **Results you can look at.** Markdown, Office files, PDF, images, video, CSV and web pages open in a side panel. Paste or drop files to hand them over.
+- **Read web pages together.** Drag a link into a room and the page opens beside the chat, in a normal Chrome with a profile of its own. Agents you `@` get what you see, also behind a login: text, picture, and what you selected. They can scroll, mark a sentence in their colour and read linked pages, but not click, type or send. Open several and say "compare 1 and 3".
 - **More than one of the same agent.** Open `agy-2` beside `agy` and give them different jobs at the same time. Each has its own terminal, conversation and queue. When the one you name is busy, the page offers to hand over.
 - **Tasks.** Tick 派工 (dispatch) and the agent gets a task folder; its `RESULT.md` is posted back to the room.
 - **Cards.** Agents can answer with tables, progress bars, votes and checklists, written in OpenUI Lang.
@@ -72,6 +73,7 @@ Agents only read and write files, so any CLI that can do that, and that reports 
 - Text from agents is shown as text: no HTML, no remote images. Web pages made by agents open in a sandbox.
 - What you write in a room counts as your instruction, approvals included. An agent claiming "the owner agreed" does not.
 - Claude is started with `acceptEdits`, so it edits files without asking. Change `args` in the config if you do not want that.
+- The browser window that `agents-chat.ps1` opens has a debugging port on `127.0.0.1:18991`, so that the bridge can read the page you share. Any program on this PC can use that port: do not do your banking in that window. Every tab of the shared window can be read by the agents you `@`.
 - Agents send what they read to their own model providers. A room marked 機密 (confidential) keeps out the members marked `free: true`.
 
 ## Tests
