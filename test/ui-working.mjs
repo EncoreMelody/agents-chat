@@ -33,6 +33,10 @@ try {
   const at = (ms) => scene.evaluate((e, t) => { for (const a of e.getAnimations({ subtree: true })) { a.pause(); a.currentTime = t; } const f = e.querySelector(".face").getBoundingClientRect(), b = e.getBoundingClientRect(), m = new DOMMatrix(getComputedStyle(e, "::after").transform).m41; return { up: b.bottom - 2 - f.bottom, left: f.left - b.left, right: f.right - b.left, block: m }; }, ms);
   for (let t = 0; t < 1500; t += 25) { const s = await at(t); if (s.block + 5 > s.left + 2 && s.block < s.right - 2) assert.ok(s.up > 7, `it lands on the block at ${t} ms: ${JSON.stringify(s)}`); }
   await scene.evaluate((e) => { for (const a of e.getAnimations({ subtree: true })) a.play(); });
+  // few pictures per second: the browser itself draws nothing in between, and it does go on
+  const seen = await page.evaluate(async () => { const all = () => document.getAnimations().filter((a) => a.effect.getTiming().iterations === Infinity), times = new Set(); let running = 0; await new Promise((ok) => setTimeout(ok, 400));
+    for (let i = 0; i < 50; i++) { await new Promise((ok) => setTimeout(ok, 20)); times.add(all()[0].currentTime); running += all().filter((a) => a.playState === "running").length; } return { times: times.size, running, moving: all().length }; });
+  assert.ok(seen.moving >= 3 && seen.running === 0 && seen.times >= 5 && seen.times <= 14, JSON.stringify(seen));
   // a question for it in another room: it waits there, and the page says why
   await p.cmd({ do: "say", room: other, to: ["agy"], text: "@agy 順便" }); await page.locator(".tabs button", { hasText: "別的事" }).click();
   const there = page.getByRole("region", { name: "別的事" }); await there.locator(".scene.s-busy").waitFor(); assert.match(await there.locator(".typing").innerText(), /正在忙別的/); await page.screenshot({ path: join(shots, "32-queue.png") });

@@ -1,1 +1,1 @@
-agents-chat bridge: new chat messages. Read {inbox} then reply by writing the file {reply} (rules: {rules}).
+agents-chat bridge: new chat messages. Read {inbox} then reply by writing the file {reply} (rules: {rules}). If it takes more than a moment, write the short -ack.md file named there FIRST, then work.

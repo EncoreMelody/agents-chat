@@ -10,6 +10,7 @@ import Backstage from "./Backstage.jsx";
 import Side from "./Side.jsx";
 import Past from "./Past.jsx";
 import Face, { Icon } from "./Face.jsx";
+import { fewPictures } from "./pictures.js";
 import "./style.css";
 
 function NewRoom({ agents, close, fail }) {
@@ -190,4 +191,5 @@ function App() {
       {toast && <div className="toast" role="alert">{toast}</div>}
     </>);
 }
+fewPictures();
 createRoot(document.getElementById("root")).render(<App />);
