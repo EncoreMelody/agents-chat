@@ -23,6 +23,18 @@ export const STEPS = {
   end: "回答好了，正在收尾",
   ask: "停著等你回答，問題在「等你回答」那一欄",
 };
+// ---- 齊閱: the line above the conversation ----
+export const PAGE_WORDS = {
+  drop: "放開，大家一起看這一頁",
+  hint: "貼上網址，或直接把網址拖進房間",
+  go: "一起看",
+  opening: "正在打開網頁…",
+  nobody: "還沒有代理看過，@ 到誰就給誰",
+  freeWhy: "免費模型的公司可能拿內容去訓練。登入後的私人頁面、有客戶資料的頁面不要勾",
+  showWhy: "把網頁視窗叫到前面，和群聊左右並排",
+  other: "在同一個視窗換成別的網址。也可以直接拖新的網址進來",
+  endWhy: "關掉網頁視窗，代理也看不到了",
+};
 export const since = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`; };
 export const clock = (ts) => new Date(ts).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
 

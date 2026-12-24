@@ -74,6 +74,21 @@ export const FILES = {
 // 只有這些資料夾裡的檔案能預覽。金鑰檔（.key、.env、credentials…）在哪裡都不顯示。
 export const PREVIEW_ROOTS = local.PREVIEW_ROOTS ?? [`${HOME}/Documents`, `${HOME}/Desktop`, `${HOME}/Downloads`];
 
+// ---- 齊閱：你和代理一起看同一個網頁 ----
+// 網頁開在群聊旁邊的 Chrome 視窗。代理被點名時，會拿到那一刻的文字和畫面，不用自己上網抓。
+export const PAGE = {
+  port: 18991,       // 橋接器和瀏覽器講話用的埠，只綁本機。要改的話，browser.ps1 開頭也要改成一樣
+  chatWidth: 0.42,   // 並排時，群聊佔螢幕寬度的幾成
+  maxCollect: 10,    // 代理一次最多在背景讀幾個連結
+  gapSec: 10,        // 背景讀連結時，每頁間隔幾秒（別讓網站以為在攻擊它）
+  maxKB: 300,        // 一頁最多抓幾 KB 文字
+  keep: 40,          // 每個房間留最近幾份抓下來的檔案
+  pollMs: 2000,      // 隔多久看一次視窗換到哪一頁
+  sameMs: 4000,      // 這段時間內被叫醒的代理，看的是同一份
+  // 網址裡有這些字的連結，代理不會自己去按
+  never: ["logout", "log-out", "signout", "sign-out", "delete", "remove", "unsubscribe", "checkout", "purchase", "payment", "登出", "刪除", "取消訂閱", "結帳", "付款"],
+};
+
 // ---- 看圖小幫手 ----
 // Hermes 的訂閱外掛只會傳文字，圖片會被丟掉。所以先用 agy 看圖，把看到的寫成文字再交給它。
 // 每則帶圖的訊息會多花一次 agy 的額度，大約多等 20 秒。以後外掛能傳圖了，把 members 改成 [] 就關掉。

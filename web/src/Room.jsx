@@ -10,6 +10,9 @@ import { speaker } from "./twins.js";
 import Composer from "./Composer.jsx";
 import { Icon } from "./Face.jsx";
 import Working from "./Working.jsx";
+import Together, { dragsLink, linkIn } from "./Together.jsx";
+import { sharePage } from "./files.js";
+import { PAGE_WORDS } from "./words.js";
 
 class Guard extends React.Component {
   state = { broken: false };
@@ -64,7 +67,10 @@ function Answers({ list, agents }) {
 
 export default function Room({ onRename, room, messages, agents, tasks, fail, limits }) {
   const drop = useRef(null); // set by the composer
-  const [over, setOver] = useState(false);
+  const [over, setOver] = useState(null); // what is held over the room: "files" or "link"
+  const [asking, setAsking] = useState(false); // for the address of a page to read together
+  const [opening, setOpening] = useState(false);
+  const read = async (url) => { setOpening(true); try { await sharePage({ do: "open", room: room.id, url }); } catch (e) { fail(e.message); } setOpening(false); };
   const [shelf, setShelf] = useState(false);
   const files = useMemo(() => {
     const seen = new Map();
@@ -97,13 +103,14 @@ export default function Room({ onRename, room, messages, agents, tasks, fail, li
 
   return (
     <section className={`room ${working.length ? "live" : ""} ${room.paused ? "paused" : ""}`} aria-label={room.title}
-      onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setOver(true); } }}
-      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }}
-      onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); drop.current?.([...e.dataTransfer.files]); } setOver(false); }}>
-      {over && <div className="dropzone">放開就加到「{room.title}」</div>}
+      onDragOver={(e) => { const what = dragsLink(e.dataTransfer) ? "link" : e.dataTransfer.types.includes("Files") ? "files" : null; if (what) { e.preventDefault(); if (what === "link") e.dataTransfer.dropEffect = e.dataTransfer.effectAllowed.startsWith("link") ? "link" : "copy"; setOver(what); } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(null); }}
+      onDrop={(e) => { const link = dragsLink(e.dataTransfer) && linkIn(e.dataTransfer); if (link) { e.preventDefault(); read(link); } else if (e.dataTransfer.files.length) { e.preventDefault(); drop.current?.([...e.dataTransfer.files]); } setOver(null); }}>
+      {over && <div className="dropzone">{over === "link" ? PAGE_WORDS.drop : `放開就加到「${room.title}」`}</div>}
       <header className="roomhead">
         <h2>{room.title}</h2>
         <button type="button" className="quiet" aria-expanded={shelf} disabled={!files.length} onClick={() => setShelf(!shelf)}>檔案 {files.length}</button>
+        <button type="button" className="quiet" aria-expanded={asking} disabled={opening} title="和代理一起看一個網頁。也可以把網址拖進來" onClick={() => setAsking(!asking)}>齊閱</button>
         <button type="button" className="quiet" title="也可以直接在分頁上點兩下" onClick={onRename}>改名</button>
         <button type="button" className="quiet" aria-pressed={room.paused} onClick={() => run({ do: "room.pause", room: room.id, paused: !room.paused })}>{room.paused ? "繼續房間" : "暫停"}</button>
         <button type="button" className="quiet broom" aria-label="清掉這個房間" disabled={working.length > 0} title={working.length ? "還有代理在做事，做完才能清" : "清掉這個房間。對話會保留，可以從左邊「清掉的房間」開回來"} onClick={() => run({ do: "room.archive", room: room.id, archived: true })}><Icon name="brush-cleaning" /></button>
@@ -111,6 +118,7 @@ export default function Room({ onRename, room, messages, agents, tasks, fail, li
           return <span className="member" key={n} style={{ color: a?.color }} title={a?.copy ? `「${a.copy}」的副本` : a?.linked ? `接著「${a.linked}」的終端` : undefined}>{label}{<button type="button" aria-label={`把 ${label} 移出房間`} disabled={busy} title={busy ? "它正在回這個房間的訊息，做完才能移出" : `把 ${label} 移出房間。之後再 @ 它就會自動回來`} onClick={() => run({ do: "room.kick", room: room.id, name: n })}>×</button>}</span>; })}</p>
       </header>
       {shelf && files.length > 0 && <div className="shelf"><FileCards files={files} list agents={agents} /></div>}
+      <Together room={room} agents={agents} asking={asking} setAsking={setAsking} open={read} busy={opening} fail={fail} />
       {room.paused && <div className="banner">已暫停：訊息照收，不會叫醒任何人</div>}
       {open.map((t) => <div className="banner task" key={t.id}><span><b>{t.to}</b> 正在做：{t.title}</span><button type="button" className="quiet" onClick={() => run({ do: "task.cancel", task: t.id })}>不追蹤了</button></div>)}
       <ol className="log" ref={list} onScroll={onScroll} tabIndex={0} aria-label="對話">

@@ -76,9 +76,9 @@ const made = [];
 const tempDir = () => { const d = mkdtempSync(join(tmpdir(), "agents-chat-")); made.push(d); return d; };
 process.on("exit", () => { for (const d of made) try { rmSync(d, { recursive: true, force: true }); } catch {} });
 
-export async function boot(agents, { limits = {}, dir = tempDir(), http = 0, tcp = 0, offline, members = real.MEMBERS } = {}) {
+export async function boot(agents, { limits = {}, dir = tempDir(), http = 0, tcp = 0, offline, members = real.MEMBERS, browser = null, page: look = {} } = {}) {
   const shelled = [];
-  const config = { ...real, MEMBERS: members, LAUNCH: { gapMs: 60, retryMs: 40, tries: 3, checkMs: 40 }, CLIS: fakeClis, HTTP_PORT: http, MQTT_PORT: tcp, DATA_DIR: join(dir, "data"), WORKSPACE: join(dir, "ws"), PREVIEW_ROOTS: [join(dir, "ok")], SHELL: (a) => shelled.push(a),
+  const config = { ...real, MEMBERS: members, BROWSER: browser ?? { connect: async () => false }, PAGE: { ...real.PAGE, ...look }, LAUNCH: { gapMs: 60, retryMs: 40, tries: 3, checkMs: 40 }, CLIS: fakeClis, HTTP_PORT: http, MQTT_PORT: tcp, DATA_DIR: join(dir, "data"), WORKSPACE: join(dir, "ws"), PREVIEW_ROOTS: [join(dir, "ok")], SHELL: (a) => shelled.push(a),
     LIMITS: { ...real.LIMITS, debounceMs: 100, settleMs: 300, silentMs: 100, blockedRetryMs: 200, ...limits } };
   const herdr = new FakeHerdr(agents, offline);
   const logs = [];

@@ -5,11 +5,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { openSync, readSync, closeSync, mkdirSync, writeFileSync, existsSync, readFileSync, statSync, readdirSync } from "node:fs";
 import { join, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
 import { Aedes } from "aedes";
 import { WebSocketServer, createWebSocketStream } from "ws";
 import { Router, OWNER } from "./router.mjs";
 import pkg from "../package.json" with { type: "json" };
 import { Outbox } from "./outbox.mjs";
+import { swap } from "./swap.mjs";
 import { SESSION } from "./relay.mjs";
 import { Sessions, described, firstWords } from "./sessions.mjs";
 import { Store } from "./store.mjs";
@@ -20,6 +22,8 @@ import { KEYS, choose, readDialog, screenMark } from "./dialog.mjs";
 import { Files } from "./files.mjs";
 import { addTwin, family, nextName, savedTwins } from "./twins.mjs";
 import { Converter, decode } from "./convert.mjs";
+import { Chrome } from "./chrome.mjs";
+import { Pages, readRequest } from "./pages.mjs";
 
 const ROOT = join(fileURLToPath(import.meta.url), "..", "..");
 const DIST = resolve(process.env.AGENTS_CHAT_DIST ?? join(ROOT, "web", "dist")); // tests may serve a build that is not live yet
@@ -47,7 +51,7 @@ const iso = (t) => new Date(t).toISOString();
 const slash = (p) => p.replaceAll("\\", "/");
 
 export async function createApp({ config, herdr, log = () => {}, tickMs = 500 }) {
-  const { LIMITS, LAUNCH, CONTEXT, HOST, HTTP_PORT, MQTT_PORT, DATA_DIR, WORKSPACE, MAX_SAME, FILES, PREVIEW_ROOTS, TOOLS, LENGTHS, START_LENGTH, CARD_TEMPLATES } = config;
+  const { LIMITS, LAUNCH, CONTEXT, HOST, HTTP_PORT, MQTT_PORT, DATA_DIR, WORKSPACE, MAX_SAME, FILES, PREVIEW_ROOTS, TOOLS, LENGTHS, START_LENGTH, CARD_TEMPLATES, PAGE } = config;
   const MEMBERS = { ...config.MEMBERS }; // grows and shrinks: see "member.add"
   const names = Object.keys(MEMBERS);
   for (const n of names) {
@@ -161,13 +165,13 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       if (unused[n] && herdr.terminals[n]?.turn > 0) { delete unused[n]; dirty = true; }
       publishState(`chat/agents/${n}/status`, agentState(n));
     }
-    for (const r of Object.keys(router.rooms)) publishState(`chat/rooms/${r}/state`, router.roomState(r));
+    for (const r of Object.keys(router.rooms)) publishState(`chat/rooms/${r}/state`, roomNow(r));
     publishState("chat/tasks", Object.values(tasks).slice(-50));
     publishState("chat/bridge/status", bridgeState());
     if (!dirty) return;
     // A failed save must not stop the bridge: it stays "dirty", so the next tick tries again.
     try {
-      store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, on, lost, forks, links, mixed, twins: savedTwins(MEMBERS), pending: pending() });
+      store.saveState({ router: router.snapshot(), tasks, rulesSeen, resume, fresh, blank, unused, talks, on, lost, forks, links, mixed, pages: pages.saved(), twins: savedTwins(MEMBERS), pending: pending() });
       dirty = false;
       if (saveFailed) log("state.json: saved again");
       saveFailed = false;
@@ -248,6 +252,62 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     return more.length ? `${n} (${more.join("; ")})` : n;
   };
   const byLabel = (word) => names.find((n) => MEMBERS[n].label.toLowerCase() === word) ?? word;
+  // ---- reading one web page together, see pages.mjs ----
+  const home = () => `http://${HOST}:${server.address()?.port}/`;
+  const openBrowser = () => new Promise((ok, bad) => execFile("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(ROOT, "browser.ps1"), "-Url", home()], { windowsHide: true, timeout: 20000 }, (e) => (e ? bad(new Error("瀏覽器打不開")) : ok())));
+  const pages = new Pages({
+    dir: join(WORKSPACE, "pages"), settings: PAGE, saved: saved.pages, own: home, log, changed: () => { dirty = true; }, say: (room, body) => router.rooms[room] && notice(room, body),
+    chrome: config.BROWSER ?? new Chrome({ port: PAGE.port, share: PAGE.chatWidth, launch: openBrowser, base: home }),
+  });
+  const roomNow = (r) => ({ ...router.roomState(r), page: pages.state(r) });
+  const noPage = (why) => `\n\n## The page you read together (齊閱)\nThe owner has a web page open beside the chat, but ${why}`;
+  const fenced = (s) => s.replace(/<(\/?page-(view|selected)\b)/gi, "<\\$1"); // the page cannot end its own frame
+  // What this agent gets of the page, as text for its wake-up file. Never fails: the message itself still counts.
+  async function pageText(wake, wakeId) {
+    const { agent, room } = wake;
+    if (!pages.has(room)) return "";
+    if (MEMBERS[agent].free && !pages.state(room).free) return noPage("you run on a free model, so nothing of it was given to you. Is a message about that page? Then say so: the owner can press 「免費模型也能看」 above the chat and ask again.");
+    let look, t;
+    try { look = await Promise.race([pages.look(room), new Promise((_, bad) => { t = setTimeout(() => bad(new Error("這一頁太久沒有反應")), 20000); })]); } catch (e) {
+      log(`${agent}: the page was not read: ${e.message}`);
+      return noPage(`it could not be read just now (${e.message}). Tell the owner if a message is about it.`);
+    } finally { clearTimeout(t); }
+    if (router.busy[agent]) router.busy[agent].look = look;
+    pages.given(room, agent);
+    const inBox = models.cli(agent)?.named; // lives in a container: it gets the text, but cannot ask for more
+    const got = [look.file, !inBox && look.picture].filter(Boolean).map((f) => files.describe(f));
+    const list = ["Files with this message (the page as text, and a picture of the owner's screen):", ...got.map((f) => `- ${f.path} (${f.kind}, ${Math.max(1, Math.round(f.size / 1024))} KB)`)].join("\n");
+    const all = prompts.fill("page", { title: look.title.replace(/\s+/g, " ").slice(0, 200), url: look.url.slice(0, 1000), where: look.where == null ? "the whole page fits on the screen" : `${look.where}%`, files: list,
+      view: fenced(look.view), selected: fenced(look.selected) || "(nothing)", request: slash(join(WORKSPACE, "outbox", agent, `${wakeId}-page-1.json`)), answer: slash(join(WORKSPACE, "pages", room, `${wakeId}-1.md`)), max: PAGE.maxCollect, gap: PAGE.gapSec });
+    return `\n\n${inBox ? `${all.split("\n### ")[0].trimEnd()}\n- You cannot do anything on the page from where you are.` : all}`;
+  }
+  // An agent wants something done on the page: outbox/<agent>/<wake>-page-<n>.json
+  const growing = new Map(); // path -> its size when it was seen first
+  function collectRequests() {
+    for (const [agent, b] of Object.entries(router.busy)) {
+      if (!b.wakeId) continue;
+      const box = join(WORKSPACE, "outbox", agent);
+      let all; try { all = readdirSync(box); } catch { continue; }
+      for (const f of all) {
+        const no = f.startsWith(`${b.wakeId}-page-`) && /-page-(\d{1,3})\.json$/.exec(f)?.[1];
+        if (!no) continue;
+        const path = join(box, f);
+        let size; try { ({ size } = statSync(path)); } catch { continue; }
+        if (!size || growing.get(path) !== size) { growing.set(path, size); continue; } // still being written
+        growing.delete(path);
+        const reply = join(WORKSPACE, "pages", b.room, `${b.wakeId}-${no}.md`);
+        const answer = (s, done) => { mkdirSync(join(WORKSPACE, "pages", b.room), { recursive: true }); writeFileSync(`${reply}${done ? ".tmp" : ""}`, `\uFEFF${s}\n`); if (done) swap(`${reply}.tmp`, reply); };
+        let c;
+        try { c = readRequest(path); } catch (e) { c = null; answer(`FAILED: ${e.message}`, true); }
+        swap(path, join(box, "sent", `${Date.now()}-${f}`));
+        if (!c) continue;
+        if (!b.look) { answer("FAILED: no page was given to you with this message", true); continue; }
+        b.steps = (b.steps ?? Promise.resolve()).then( // one after the other, also when it writes several at once
+          () => pages.act(b.room, b.look, c, { name: agent, label: MEMBERS[agent]?.label ?? agent, color: MEMBERS[agent]?.color ?? "#888" }, answer))
+          .then((look) => { if (look) b.look = look; }, (e) => { log(`${agent}: ${c.do} on the page: ${e.message}`); answer(`FAILED: ${e.message}`, true); });
+      }
+    }
+  }
   const wakeText = ({ name, news, ...v }) => prompts.fill("wake", { ...v, me: name, how: personas.how(name) + isCopy(name), rules: `${RULES}${news ? " (new or changed since you last read it: read it before you answer)" : ""}` });
 
   // A copy remembers unfinished work and would go on with it, next to the original.
@@ -259,7 +319,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
 - Others in the room read it too. Do not bring up private or confidential things by yourself.` : "");
 
   // What the agent reads. BOM on purpose: PowerShell 5.1 inside some agents misreads plain UTF-8.
-  function writeInbox(wake, wakeId) {
+  function writeInbox(wake, wakeId, page = "") {
     const all = store.messages(wake.room);
     const asked = new Set(wake.msgIds);
     const born = fresh[wake.agent] ?? ""; // what it said before that, it no longer knows
@@ -293,7 +353,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const path = join(WORKSPACE, "inbox", wake.agent, `${wakeId}.md`);
     writeFileSync(path, `\uFEFF${wakeText({
       name: wake.agent, room: `${wake.room} (${room.title})`, members: room.members.map(called).join(", "), handoffs: Math.max(0, LIMITS.maxHandoffs - (thread?.handoffs ?? 0)),
-      ack: reply.replace(/\.md$/, "-ack.md"), reply, header: header(wake.room, target), messages: talk.join("\n").trimEnd(), news: rulesSeen[wake.agent] !== prompts.rulesMark(),
+      ack: reply.replace(/\.md$/, "-ack.md"), reply, header: header(wake.room, target), messages: talk.join("\n").trimEnd() + page, news: rulesSeen[wake.agent] !== prompts.rulesMark(),
     })}\n`);
     return { path: slash(path), reply };
   }
@@ -305,7 +365,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     (wakeLog[wake.agent] ??= []).push(Date.now());
     dirty = true;
     try {
-      const { path, reply } = writeInbox(wake, wakeId);
+      const { path, reply } = writeInbox(wake, wakeId, await pageText(wake, wakeId));
       if (models.asks(wake.agent, await herdr.read(wake.agent))) throw Object.assign(new Error("asking"), { stdout: '"kind": "blocked"' });
       const edition = prompts.rulesMark();
       await herdr.send(wake.agent, prompts.fill("line", { inbox: path, reply, rules: RULES }), wakeId);
@@ -498,6 +558,8 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
       collectPosts(now);
       collectResults(now);
       watchTurns(now);
+      collectRequests();
+      pages.poll(now).catch((e) => log(`the shared page: ${e.message}`));
       for (const n of Object.keys(links)) follow(n, now);
       const { wakes, notices } = router.due(now, canWake);
       for (const n of notices) notice(n.room, n.text);
@@ -633,7 +695,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     },
     "room.rename"(c) { const room = router.room(c.room); room.title = text(c.title, "房間名稱", 60).replace(/\s+/g, " "); },
     "room.pause"(c) { router.pause(text(c.room, "房間"), c.paused); },
-    "room.archive"(c) { router.archive(text(c.room, "房間"), c.archived); },
+    "room.archive"(c) { router.archive(text(c.room, "房間"), c.archived); if (c.archived && pages.has(c.room)) pages.close(c.room).catch((e) => log(e.message)); },
     "pause.all"(c) { router.pause(null, c.paused); },
     "thread.continue"(c) {
       const room = router.threads[c.thread]?.room;
@@ -756,6 +818,19 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     "/api/reveal": async (q, req) => { const { path, how } = await body(req); files.reveal(path, how); return {}; },
   };
 
+  // ---- the owner opens a web page to read together ----
+  api["/api/page"] = async (q, req) => {
+    const c = await body(req);
+    const room = router.room(text(c.room, "房間")).id;
+    if (c.do === "open") await pages.open(room, c.url);
+    else if (c.do === "show") await pages.show(room);
+    else if (c.do === "free") pages.setFree(room, c.free);
+    else if (c.do === "close") await pages.close(room);
+    else throw new Error("不認得的指令");
+    sync();
+    return {};
+  };
+
   // ---- backstage: the fixed texts ----
   // The same functions as the real thing, with made-up values.
   const sample = (part, name = names[0]) => {
@@ -763,6 +838,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const inbox = slash(join(WORKSPACE, "inbox", name, "w-example.md")), reply = slash(join(WORKSPACE, "outbox", name, "w-example.md"));
     if (part === "wake") return wakeText({ name, news: false, room: "lobby (大廳)", members: names.map(called).join(", "), handoffs: LIMITS.maxHandoffs, reply, header: header("lobby", "m-example"), messages: `<message id="m-example" from="owner" to="${name}" time="${iso(Date.now())}" ADDRESSED TO YOU>\n（你在房間裡打的話）\n</message>` });
     if (part === "rules") return prompts.rules();
+    if (part === "page") return prompts.fill("page", { title: "（網頁標題）", url: "https://example.com/", where: "35%", files: "（文字檔和畫面的位置）", view: "（你螢幕上的文字）", selected: "（你選取的文字）", request: reply.replace(/\.md$/, "-page-1.json"), answer: slash(join(WORKSPACE, "pages", "lobby", "w-example-1.md")), max: PAGE.maxCollect, gap: PAGE.gapSec });
     return prompts.fill(part, { inbox, reply, rules: RULES, folder, id: "t-example", title: "（標題）", body: "（你寫的內容）", files: "",
       me: "hermes", in: "/opt/data/agents-chat/in", out: "/opt/data/agents-chat/out", ...(part === "relay" && { rules: "（群聊規則全文）", inbox: "（每次叫醒的說明）" }),
       ...(part === "look" && { files: "- 1.png", question: "（你在群裡問的話）" }), ...(part === "pictures" && { seen: "（小幫手看到的內容）" }) });
@@ -1074,7 +1150,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     if (req.method !== "GET") return send(405, "GET only");
     if (path === "/api/bootstrap") {
       if (req.headers["sec-fetch-site"] && !["same-origin", "none"].includes(req.headers["sec-fetch-site"])) return send(403, "cross site");
-      const rooms = Object.keys(router.rooms).map((r) => ({ ...router.roomState(r), messages: store.messages(r).slice(-HISTORY) }));
+      const rooms = Object.keys(router.rooms).map((r) => ({ ...roomNow(r), messages: store.messages(r).slice(-HISTORY) }));
       return send(200, JSON.stringify({ token, rooms, agents: names.map(agentState), tasks: Object.values(tasks).slice(-50), bridge: bridgeState() }), TYPES[".json"]);
     }
     const file = resolve(DIST, `.${path === "/" ? "/index.html" : path}`);
@@ -1134,6 +1210,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     async close() {
       closed = true;
       clearInterval(timer);
+      pages.chrome.stop?.();
       herdr.stop();
       dirty = true;
       for (let i = 0; dirty && i < 4; i++) sync(); // the last chance to save

@@ -25,6 +25,12 @@ const PARTS = [
   { id: "line", label: "打進終端的那一行", file: "prompts/line.txt", max: 500, oneLine: true,
     about: "橋接器在代理的終端打的唯一一行字。只能一行、只能用英文，而且要用英文字母開頭，不然有的終端會把它當成指令。",
     codes: { inbox: ["上面那份說明的檔案位置"], reply: ["回覆要寫到哪個檔", true], rules: ["群聊規則的檔案位置", true] } },
+  { id: "page", label: "齊閱的說明", file: "prompts/page.md", max: 6000, says: ['"do"'],
+    about: "房間開著齊閱時，接在「每次叫醒的說明」後面。告訴代理你正在看哪一頁、內容放在哪，以及它能在那一頁做什麼。",
+    codes: {
+      title: ["網頁的標題"], url: ["網址"], where: ["捲到哪裡", true], files: ["抓下來的文字和畫面"], view: ["你螢幕上看得到的文字", true], selected: ["你選取的文字", true],
+      request: ["代理要做動作時寫到哪個檔"], answer: ["動作的結果在哪個檔"], max: ["一次最多讀幾個連結", true], gap: ["每頁間隔幾秒", true],
+    } },
   { id: "relay", label: "給 Hermes 和 OpenClaw 的說明", file: "prompts/relay.md", max: 6000,
     about: "Hermes 和 OpenClaw 住在容器裡，看不到這台電腦的資料夾，由傳話程式把上面兩份內容包在這一段裡交給它們，再幫它們把回答貼回來。只有這兩位會收到。",
     codes: { me: ["這位代理的代號", true], in: ["附件在容器裡的位置"], out: ["要交出來的檔案放哪裡"], rules: ["群聊規則全文，規則沒變就只提醒一句"], inbox: ["「每次叫醒的說明」的全部內容"] } },

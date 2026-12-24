@@ -20,10 +20,9 @@ test("+ 叫起來：排隊一次一位，在線的只加入房間，太忙會重
   assert.deepEqual(r.starting, ["codex", "claude", "cline"]);
   assert.deepEqual(x.app.router.rooms[room].members, ["agy", "codex", "claude", "cline"]);
   await until(() => x.herdr.launches?.length === 5);
-  await sleep(150);
+  await until(() => /cannot start/.test(p.seen.filter((s) => s.topic === "chat/agents/cline/status").at(-1)?.m.launchError));
   assert.deepEqual(x.herdr.launches, ["codex", "codex", "codex", "claude", "cline"]);
   assert.ok(x.herdr.terminals.claude);
-  assert.match(p.seen.filter((s) => s.topic === "chat/agents/cline/status").at(-1).m.launchError, /cannot start/);
   assert.equal(x.herdr.sent.length, 0); // starting somebody never wakes them
 });
 

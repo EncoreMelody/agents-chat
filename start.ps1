@@ -53,14 +53,4 @@ if (-not $old) {
 }
 if (-not (Wait-For ${function:Test-Page} 15)) { & $hc read agents-chat; throw 'the bridge did not answer, see its output above' }
 Write-Host "agents-chat: $url"
-# browser.local.txt (optional, this PC only): one line, the browser that shows the page. %VARIABLES% and * are
-# allowed, and the highest version wins. No file, or nothing found: the default browser.
-if (-not $NoBrowser) {
-  $exe = $null
-  if (Test-Path "$PSScriptRoot\browser.local.txt") {
-    $want = [Environment]::ExpandEnvironmentVariables("$(Get-Content "$PSScriptRoot\browser.local.txt" -TotalCount 1 -Encoding UTF8)".Trim())
-    if ($want) { $exe = Get-Item $want -ErrorAction SilentlyContinue | Sort-Object { [regex]::Replace($_.FullName, '\d+', { $args[0].Value.PadLeft(8, '0') }) } | Select-Object -Last 1 }
-    if (-not $exe) { Write-Host "browser.local.txt: nothing found at '$want', using the default browser" }
-  }
-  if ($exe) { Start-Process $exe.FullName -ArgumentList '--no-first-run', '--no-default-browser-check', '--enable-automation', '--disable-infobars', "--app=$url" } else { Start-Process $url }
-}
+if (-not $NoBrowser) { & "$PSScriptRoot\browser.ps1" -Url $url }
