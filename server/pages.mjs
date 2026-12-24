@@ -3,7 +3,7 @@
 // taken at the moment it is woken, and may ask for a few harmless things: look again, scroll, mark words, follow a link.
 import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { isCheck, isGone } from "./chrome.mjs";
+import { isBlocked, isCheck, isGone } from "./chrome.mjs";
 
 const slash = (p) => p.replaceAll("\\", "/");
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -92,7 +92,7 @@ export class Pages {
     await this.now(room);
     if (!r.pages.includes(p)) return; // closed again in the meantime
     const which = r.pages.length > 1 ? `主人在齊閱加了第 ${p.no} 頁` : "主人開了齊閱";
-    const check = isCheck(p.title) && (await this.chrome.isTest() ? "網站要確認你是真人，但這個視窗是測試用的瀏覽器，驗證會一直轉圈。請點桌面的「啟動群聊」換成正式版 Chrome，再把網址拖進來一次" : "網站要先確認你是真人。請在網頁視窗完成驗證，之後再 @ 代理");
+    const check = await this.shutOut(p.title);
     this.say(room, check ? `${which}：${url}\n${check}` : `${which}：${p.title || url}\n${p.url}`);
   }
   /** The chat and the window next to each other. Remembers where the chat was before. */
@@ -201,8 +201,17 @@ ${list || "(none)"}
     result.catch(() => { if (this.looks.get(key)?.result === result) this.looks.delete(key); });
     return result;
   }
+  /** What the owner can do when the web site does not let us in. "" when it does. */
+  async shutOut(title) {
+    const blocked = isBlocked(title);
+    if (!blocked && !isCheck(title)) return "";
+    const test = await this.chrome.isTest(), change = "請點桌面的「啟動群聊」換成正式版 Chrome，再把網址拖進來一次";
+    if (blocked) return `網站的防火牆直接封鎖了，這不是真人驗證，沒有東西可以按。別一直重整，${test ? `這個視窗是測試用的瀏覽器，${change}` : "用你平常的瀏覽器試同一步；也不行就等一陣子，或問網站客服"}`;
+    return test ? `網站要確認你是真人，但這個視窗是測試用的瀏覽器，驗證會一直轉圈。${change}` : "網站要先確認你是真人。請在網頁視窗完成驗證，之後再 @ 代理";
+  }
   async take(room, p) {
-    if (isCheck(p.title)) throw new Error("網站正在確認是不是真人，要等主人在網頁視窗完成驗證");
+    const out = await this.shutOut(p.title);
+    if (out) throw new Error(out);
     const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 17), front = p.no === this.rooms[room].at;
     const page = await this.chrome.read(p.target, this.settings.maxKB * 1024);
     const picture = front ? await this.chrome.shot(p.target).then((b) => this.write(room, `${stamp}.jpg`, b), () => null) : null; // a tab behind has no picture
@@ -260,15 +269,18 @@ ${list || "(none)"}
       const tell = (end) => answer(`${lines.join("\n")}\n${end}`);
       try {
         this.say(room, `${who.label} 在背景讀 ${wants.length} 個連結（每頁間隔 ${this.settings.gapSec} 秒），你的視窗不會動`);
+        let blocked = false;
         for (const [i, n] of wants.entries()) {
           const link = look.links[n - 1], no = this.no(link, look.url);
           if (!open()) { lines.push("(stopped: the owner closed the page)"); break; }
+          if (blocked) { lines.push("(stopped: the web site blocks us. Do not try it again, tell the owner)"); break; }
           if (no) { lines.push(`${n}. FAILED: ${no}`); continue; }
           tell(`(working on link ${n}, ${wants.length - i} left; look here again in ${this.settings.gapSec} seconds)`);
           if (i) await pause(this.settings.gapSec * 1000);
           if (!open()) { lines.push("(stopped: the owner closed the page)"); break; }
           try {
             const page = await this.chrome.aside(link, this.settings.maxKB * 1024, (t) => {
+              if (isBlocked(t.title)) { blocked = true; throw new Error("the firewall of the web site blocked this"); }
               if (isCheck(t.title)) throw new Error("the web site wants a human here, ask the owner to open it");
               const wrong = this.no(t.url, look.url);
               if (wrong) throw new Error(wrong);

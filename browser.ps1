@@ -33,8 +33,10 @@ $running = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $port -State 
 if ($running -and $running.ExecutablePath -ne $exe -and "$($running.CommandLine)" -like '*\agents-chat\*') {
   Write-Host "Closing the browser used until now: $($running.ExecutablePath)"
   $ErrorActionPreference = 'Continue'
-  taskkill.exe /PID $running.ProcessId | Out-Null  # asks its windows to close, like the X
-  Wait-Process -Id $running.ProcessId -Timeout 8 -ErrorAction SilentlyContinue
+  for ($n = 0; $n -lt 12 -and (Get-Process -Id $running.ProcessId -ErrorAction SilentlyContinue); $n++) {
+    taskkill.exe /PID $running.ProcessId | Out-Null  # asks one of its windows to close, like the X
+    Wait-Process -Id $running.ProcessId -Timeout 2 -ErrorAction SilentlyContinue
+  }
   $ErrorActionPreference = 'Stop'
   if (Get-Process -Id $running.ProcessId -ErrorAction SilentlyContinue) { Write-Host 'It did not close. Close its windows yourself, then start again.'; return }
 } elseif ($open) {

@@ -160,5 +160,7 @@ export class Chrome {
   stop() { this.ws?.close(); }
 }
 /** The page in between, where a web site finds out whether a human is there. */
-export const isCheck = (title) => /^(請稍候|请稍候|Just a moment|Attention Required|Verifying you are human|Checking your browser)/i.test(title);
+export const isCheck = (title) => /^(請稍候|请稍候|Just a moment|Verifying you are human|Checking your browser)/i.test(title);
+/** The page of a firewall that says no. Nothing to click there, and asking again makes it worse. */
+export const isBlocked = (title) => /^(Attention Required! \| Cloudflare|Access denied \|)/i.test(title);
 export const isGone = (e) => GONE.test(e.message);

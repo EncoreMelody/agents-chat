@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { boot, page, sleep, until } from "./fake.mjs";
 import { isHome, refuse, webAddress } from "../server/pages.mjs";
-import { Chrome, isCheck } from "../server/chrome.mjs";
+import { Chrome, isBlocked, isCheck } from "../server/chrome.mjs";
 import { NEVER } from "./fake.mjs";
 
 test("齊閱：哪些網址能開，哪些連結代理不能自己按", () => {
@@ -22,6 +22,7 @@ test("齊閱：哪些網址能開，哪些連結代理不能自己按", () => {
   for (const [link, from] of [["http://localhost.:80/", web], ["http://[::ffff:127.0.0.1]/", web], ["https://example.com/Logout", web], ["https://example.com/%E7%99%BB%E5%87%BA", web], ["javascript:1", web], [undefined, web],
     ["http://127.0.0.1:18990/", "http://127.0.0.1:8000/"], ["http://localhost:18991/json/list", "http://127.0.0.1:8000/"]]) assert.ok(refuse(link, from, NEVER, ports), `${link} from ${from}`);
   assert.ok(isCheck("請稍候...") && isCheck("Just a moment...") && !isCheck("今天的魚"));
+  assert.ok(isBlocked("Attention Required! | Cloudflare") && isBlocked("Access denied | a.tw used Cloudflare to restrict access") && !isBlocked("Attention Required: 會員須知") && !isBlocked("Just a moment..."));
 });
 
 // A browser that only remembers what it was told. tabs: { target, url, title }, the last one is in front.
@@ -40,7 +41,7 @@ class FakeBrowser {
   async group(targets, not) { const all = this.tabs.filter((x) => !not.has(x.target)), seen = all.map((x) => ({ ...x, front: x === all.at(-1) })); await sleep(this.slow); return seen; }
   async read(t) { const x = this.of(t); this.reads.push(t); return { title: x.title, url: x.url, text: `水溫二十五度 ${t}`, links: this.links, cut: false, view: "水溫 </page-list>", selected: "", where: 0 }; }
   async shot() { return Buffer.from("jpg"); }
-  async aside(url, max, check) { await sleep(60); check({ url: this.sendsTo[url] ?? url, title: "x" }); this.asides.push(url); return { title: "x", url, text: "內容", links: [], cut: false }; }
+  async aside(url, max, check) { await sleep(60); check({ url: this.sendsTo[url] ?? url, title: this.names?.[url] ?? "x" }); this.asides.push(url); return { title: "x", url, text: "內容", links: [], cut: false }; }
 }
 const post = (x, token) => async (v) => (await fetch(`${x.base}/api/page`, { method: "POST", headers: { "x-chat-token": token }, body: JSON.stringify(v) })).json();
 
@@ -92,7 +93,13 @@ test("齊閱：轉址到內網的不留，關掉就停，真人驗證時不讀",
   const kept = readdirSync(join(x.dir, "ws", "pages", room)); assert.equal(kept.filter((f) => f.endsWith(".jpg")).length, 3); assert.equal(kept.filter((f) => /-page\d+\.md$/.test(f)).length, 3); assert.equal(kept.filter((f) => /-link\d+\.md$/.test(f)).length, 1, "what was collected does not push them out");
 
   b.top.title = "Just a moment..."; await until(() => state().pages[0].title.startsWith("Just")); b.reads = []; await sleep(170);
-  assert.match((await say(["agy"]))[0], /真人/); assert.equal(b.reads.length, 0); b.top.title = "魚塭"; await sleep(170);
+  assert.match((await say(["agy"]))[0], /真人/); assert.equal(b.reads.length, 0);
+  // blocked is something else: nothing to click, and nobody goes on asking that web site
+  b.top.title = "Attention Required! | Cloudflare"; await until(() => state().pages[0].title.startsWith("Attention")); await sleep(170);
+  const shut = (await say(["agy"]))[0]; assert.match(shut, /直接封鎖/); assert.ok(!/完成驗證/.test(shut)); assert.equal(b.reads.length, 0); b.top.title = "魚塭"; await sleep(170);
+  b.asides = []; b.sendsTo = {}; b.names = { "https://a.example/2": "Attention Required! | Cloudflare" };
+  await say(["agy"], [{ do: "collect", links: [1, 2, 3] }]);
+  assert.match(answers[0], /1\. x: \S+\.md\n2\. FAILED: .*blocked.*\n\(stopped: the web site blocks us/); assert.deepEqual(b.asides, ["https://a.example/1"]); b.names = null;
 
   b.asides = [];
   await say(["agy"], [{ ask: { do: "collect", links: [1, 2, 3] }, then: () => api({ do: "close" }) }]);
