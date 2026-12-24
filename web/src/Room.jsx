@@ -118,7 +118,6 @@ export default function Room({ onRename, room, messages, agents, tasks, fail, li
           return <span className="member" key={n} style={{ color: a?.color }} title={a?.copy ? `「${a.copy}」的副本` : a?.linked ? `接著「${a.linked}」的終端` : undefined}>{label}{<button type="button" aria-label={`把 ${label} 移出房間`} disabled={busy} title={busy ? "它正在回這個房間的訊息，做完才能移出" : `把 ${label} 移出房間。之後再 @ 它就會自動回來`} onClick={() => run({ do: "room.kick", room: room.id, name: n })}>×</button>}</span>; })}</p>
       </header>
       {shelf && files.length > 0 && <div className="shelf"><FileCards files={files} list agents={agents} /></div>}
-      <Together room={room} agents={agents} asking={asking} setAsking={setAsking} open={read} busy={opening} fail={fail} />
       {room.paused && <div className="banner">已暫停：訊息照收，不會叫醒任何人</div>}
       {open.map((t) => <div className="banner task" key={t.id}><span><b>{t.to}</b> 正在做：{t.title}</span><button type="button" className="quiet" onClick={() => run({ do: "task.cancel", task: t.id })}>不追蹤了</button></div>)}
       <ol className="log" ref={list} onScroll={onScroll} tabIndex={0} aria-label="對話">
@@ -128,6 +127,7 @@ export default function Room({ onRename, room, messages, agents, tasks, fail, li
       </ol>
       {behind && <button type="button" className="newer" onClick={() => { stick.current = true; setBehind(false); list.current.scrollTop = list.current.scrollHeight; }}>有新訊息 ↓</button>}
       {room.waiting.map((w) => <div className="banner stop" key={w.thread}><span>這串轉手到上限了，{w.held.join("、")} 在等</span><button type="button" onClick={() => run({ do: "thread.continue", thread: w.thread })}>繼續</button></div>)}
+      <Together room={room} agents={agents} asking={asking} setAsking={setAsking} open={read} busy={opening} fail={fail} />
       <Composer room={room} agents={agents} reply={reply} clearReply={() => setReply(null)} fail={fail} limits={limits} drop={drop} />
     </section>);
 }
