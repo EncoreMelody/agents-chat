@@ -230,11 +230,11 @@ ${list || "(none)"}
     if (c.page !== undefined && !Number.isInteger(c.page)) throw new Error('"page" is the number of a page');
     const p = this.page(room, c.page ?? look.no);
     if (["open", "collect"].includes(c.do) && p.no !== look.no) throw new Error(`link numbers belong to the page you saw last (${look.no}); look at page ${p.no} first`);
-    const here = () => `now: ${p.title}\naddress: ${p.url}\npage: ${p.no}`;
-    const fresh = async (head) => {
-      const l = await this.look(room, p.no, true);
-      this.given(room, p.no, who.name);
-      answer(`${head}\n${here()}\ntext: ${l.file}\npicture: ${l.picture ?? (this.rooms[room]?.at === p.no ? "(none)" : "(none, this page is behind another one)")}${l.where == null ? "" : `\nposition: ${l.where}%`}\n\non the screen: ${l.view}`);
+    const here = (q = p) => `now: ${q.title}\naddress: ${q.url}\npage: ${q.no}`;
+    const fresh = async (head, q = p) => {
+      const l = await this.look(room, q.no, true);
+      this.given(room, q.no, who.name);
+      answer(`${head}\n${here(q)}\ntext: ${l.file}\npicture: ${l.picture ?? (this.rooms[room]?.at === q.no ? "(none)" : "(none, this page is behind another one)")}${l.where == null ? "" : `\nposition: ${l.where}%`}\n\non the screen: ${l.view}`);
       return l;
     };
     if (c.do === "look") return fresh("ok");
@@ -243,14 +243,48 @@ ${list || "(none)"}
       const r = await this.chrome.scroll(p.target, c.to);
       return fresh(`ok, ${r.where}% down${r.more ? ", the page loaded more" : ""}`);
     }
+    // turning and clicking happen on the owner's screen: only there in front, one agent at a time, and not without end
+    const mayMove = () => {
+      if (p.no !== this.rooms[room]?.at) throw new Error(`page ${p.no} is behind another one; only the page in front can be turned or clicked`);
+      if (p.mover && p.mover.name !== who.name && Date.now() - p.mover.at < this.settings.moveMs) throw new Error(`${p.mover.name} is working on that page right now. Work with what you see, or try again in ${Math.ceil(this.settings.moveMs / 1000)} seconds`);
+    };
+    const move = () => {
+      const n = who.moves();
+      if (n > this.settings.maxMoves) throw new Error(`that was ${this.settings.maxMoves} times for this message, the owner decides whether to go on`);
+      p.mover = { name: who.name, at: Date.now() };
+    };
+    if (c.do === "click") {
+      if (typeof c.text !== "string" || !c.text.trim() || c.text.length > 200) throw new Error('click needs "text": the words on the button or link');
+      if (c.nth !== undefined && !(Number.isInteger(c.nth) && c.nth > 0)) throw new Error('"nth" is a number from 1');
+      mayMove();
+      const b = await this.chrome.button(p.target, c.text, c.nth ?? null);
+      if (!b.count) throw new Error("nothing that can be clicked carries these words. Take them from the text file; what is only drawn in a picture cannot be clicked");
+      if (!b.names) throw new Error(`${b.count} places carry these words; add "nth": 1 to ${b.count}, counted from the top`);
+      const words = [...b.names, c.text].join(" ").toLowerCase(), bad = [...this.settings.never, ...this.settings.neverClick].find((w) => words.includes(w));
+      if (bad) throw new Error(`this button is for the owner (${bad}). Say what to press and why`);
+      if (b.login) throw new Error("logging in is for the owner");
+      const no = b.href && this.no(b.href, p.url);
+      if (no) throw new Error(no);
+      if (b.off) throw new Error("this button is switched off at the moment");
+      if (b.covered) throw new Error("something lies over it, perhaps a notice that has to be closed first. Look at the picture");
+      move();
+      const before = await this.chrome.shot(p.target).catch(() => null), from = p.url, name = b.names[0].slice(0, 40);
+      this.say(room, `${who.label} 在齊閱按了「${name}」`);
+      const alive = await this.chrome.click(p.target, b.x, b.y);
+      await pause(this.settings.afterMs);
+      if (!alive) return answer(`ok, clicked "${name}", but the page does not answer now: it probably shows a dialog that only the owner can close. Tell them\n${here()}`);
+      await this.chrome.loaded(p.target);
+      const q = await this.now(room);
+      if (!q) throw new Error("the page closed after the click");
+      const wrong = q.url !== from && this.no(q.url, from); // it led to somewhere else
+      if (wrong) { if (q === p) await this.chrome.go(p.target, from); else await this.remove(room, q.no); throw new Error(wrong); }
+      const same = q === p && q.url === from && before && before.equals(await this.chrome.shot(p.target).catch(() => before));
+      return fresh(`ok, clicked "${name}"${q === p ? "" : `, it opened page ${q.no}`}${same ? ", but nothing changed on the screen" : ""}`, q);
+    }
     if (c.do === "turn") {
-      if (!["left", "right"].includes(c.to)) throw new Error('turn needs "to": left or right');
-      if (p.no !== this.rooms[room]?.at) throw new Error(`page ${p.no} is behind another one; only the page in front can be turned`);
-      if (p.turner && p.turner.name !== who.name && Date.now() - p.turner.at < this.settings.turnMs) throw new Error(`${p.turner.name} is turning pages there right now. Work with what you see, or try again in ${Math.ceil(this.settings.turnMs / 1000)} seconds`);
-      const n = who.turns();
-      if (n > this.settings.maxTurns) throw new Error(`that was ${this.settings.maxTurns} times for this message, the owner decides whether to go on`);
-      p.turner = { name: who.name, at: Date.now() };
-      if (n === 1) this.say(room, `${who.label} 在齊閱翻頁，你的畫面會跟著動`);
+      if (!["left", "right", "up", "down"].includes(c.to)) throw new Error('turn needs "to": left, right, up or down');
+      mayMove(); move();
+      if (who.moves(0) === 1) this.say(room, `${who.label} 在齊閱翻頁，你的畫面會跟著動`);
       const moved = await this.chrome.turn(p.target, c.to);
       return fresh(moved ? `ok, pressed the ${c.to} arrow key` : `ok, pressed the ${c.to} arrow key, but nothing changed on the screen`);
     }

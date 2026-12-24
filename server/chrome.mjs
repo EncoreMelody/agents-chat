@@ -1,11 +1,12 @@
 // The browser window beside the chat, driven over its local debugging port (Chrome DevTools Protocol).
-// It is a normal Chrome or Edge with a profile of its own, see browser.ps1. Nothing here types, clicks or sends forms.
+// It is a normal Chrome or Edge with a profile of its own, see browser.ps1. An agent may press an arrow key or click one named button there, see Pages.act. Nothing here types.
 // The owner browses there as anywhere else: which tab is open is asked from the browser, not from the page. We enter a
 // page only for the moment when somebody asks for something, and leave it again. Where a web site wants to see a human,
 // that is the owner: we wait or say so, and do not try to get past it.
 import { WebSocket } from "ws";
-import { findText, readPage, scrollPage } from "./inpage.mjs";
+import { findButton, findText, inField, readPage, scrollPage } from "./inpage.mjs";
 
+const ARROWS = { left: ["ArrowLeft", 37], up: ["ArrowUp", 38], right: ["ArrowRight", 39], down: ["ArrowDown", 40] };
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const GONE = /No target with given id|No session with given id|Target closed|target closed|Browser window not found|No web contents/i;
 
@@ -147,18 +148,28 @@ export class Chrome {
   async read(target, max) { return this.run(target, readPage, max); }
   async shot(target) { return this.inside(target, async (s) => Buffer.from((await this.call("Page.captureScreenshot", { format: "jpeg", quality: 70 }, s, 8000)).data, "base64")); }
   async scroll(target, to) { return this.run(target, scrollPage, to); }
-  /** One press of ← or →, for readers that turn pages with it. True when something changed on the screen. */
+  /** One press of an arrow key, for readers that turn pages with it. True when something changed on the screen. */
   async turn(target, to) {
     if (await this.run(target, inField)) throw new Error("the owner is typing or choosing something on the page, an arrow key would change it there. Ask them to click on the book once");
-    const before = await this.shot(target), key = to === "left" ? "ArrowLeft" : "ArrowRight";
+    const before = await this.shot(target), [key, code] = ARROWS[to];
     await this.inside(target, async (s) => {
-      for (const type of ["rawKeyDown", "keyUp"]) await this.call("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: to === "left" ? 37 : 39 }, s, 6000);
+      for (const type of ["rawKeyDown", "keyUp"]) await this.call("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code }, s, 6000);
     });
     for (let i = 0; i < 8; i++) {
       await pause(300);
       if (!before.equals(await this.shot(target))) { await pause(700); return true; } // the page may still be sliding in
     }
     return false;
+  }
+  async button(target, text, nth) { return this.run(target, findButton, text, nth); }
+  /** One click there. False when the page does not answer afterwards: usually it shows a dialog and waits for the owner. */
+  async click(target, x, y) {
+    return this.inside(target, async (s) => {
+      const mouse = (type, more = {}) => this.call("Input.dispatchMouseEvent", { type, x, y, ...more }, s, 5000);
+      await mouse("mouseMoved");
+      await mouse("mousePressed", { button: "left", clickCount: 1 });
+      return mouse("mouseReleased", { button: "left", clickCount: 1 }).then(() => true, (e) => { if (isGone(e)) return true; return false; });
+    });
   }
   async mark(target, text, color, name) { return this.run(target, findText, text, color, name); }
   /** Reads another page without taking the owner away from this one. */
@@ -171,12 +182,6 @@ export class Chrome {
   /** A browser for tests says so to every web site, and gets no further where they want to see a human. */
   async isTest() { try { return (await this.call("Browser.getBrowserCommandLine")).arguments.includes("--enable-automation"); } catch { return false; } } // others do not answer this
   stop() { this.ws?.close(); }
-}
-// Runs in the page: would an arrow key change a field instead of turning the page?
-function inField() {
-  let e = document.activeElement;
-  for (let next; e && (next = e.shadowRoot?.activeElement ?? (e.tagName === "IFRAME" && e.contentDocument?.activeElement)); ) e = next;
-  return Boolean(e && (e.isContentEditable || /^(INPUT|TEXTAREA|SELECT|VIDEO|AUDIO|IFRAME)$/.test(e.tagName) || /^(slider|spinbutton|radio|tab|menuitem|option|listbox|combobox|textbox|treeitem|gridcell)/.test(e.getAttribute("role") ?? "")));
 }
 /** The page in between, where a web site finds out whether a human is there. */
 export const isCheck = (title) => /^(請稍候|请稍候|Just a moment|Verifying you are human|Checking your browser)/i.test(title);

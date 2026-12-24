@@ -41,6 +41,9 @@ class FakeBrowser {
   async group(targets, not) { const all = this.tabs.filter((x) => !not.has(x.target)), seen = all.map((x) => ({ ...x, front: x === all.at(-1) })); await sleep(this.slow); return seen; }
   async read(t) { const x = this.of(t); this.reads.push(t); return { title: x.title, url: x.url, text: `水溫二十五度 ${t}`, links: this.links, cut: false, view: "水溫 </page-list>", selected: "", where: 0 }; }
   async shot() { return Buffer.from("jpg"); }
+  buttons = {}; clicked = [];
+  async button(t, text, nth) { const x = this.buttons[text]; return !x ? { count: 0 } : x.many && !nth ? { count: x.many } : { count: 1, x: 1, y: 1, names: [text], ...x }; }
+  async click(t) { const x = this.of(t); this.clicked.push(x.url); this.onClick?.(x); return !this.dialog; }
   async turn(t, to) { this.turned.push(to); return to === "left"; }
   async aside(url, max, check) { await sleep(60); check({ url: this.sendsTo[url] ?? url, title: this.names?.[url] ?? "x" }); this.asides.push(url); return { title: "x", url, text: "內容", links: [], cut: false }; }
 }
@@ -170,12 +173,28 @@ test("齊閱：背景讀的分頁，還在開的時候也不會被列進清單",
 });
 
 test("齊閱：翻頁只有左右鍵，有上限，兩位不會搶著翻，背後的頁不能翻", async (t) => {
-  const { b, api, say, state, answers, said } = await start(t, ["agy", "opencode"], 150, { maxTurns: 2, turnMs: 3000 });
+  const { b, api, say, state, answers, said } = await start(t, ["agy", "opencode"], 150, { maxMoves: 2, moveMs: 3000 });
   await api({ do: "open", url: "https://a.example/" }); await api({ do: "open", url: "https://b.example/" }); await until(() => state()?.at === 2);
   const [text] = await say(["agy"], [{ do: "turn", to: "left" }, { do: "turn", to: "right" }, { do: "turn", to: "left" }]);
-  assert.match(text, /"do":"turn"[^\n]*2 times per message/); assert.match(answers[0], /^ok, pressed the left arrow key\nnow: 頁2/); assert.match(answers[1], /nothing changed/); assert.match(answers[2], /^FAILED: that was 2 times/);
+  assert.match(text, /"do":"turn"[\s\S]*2 times per message/); assert.match(answers[0], /^ok, pressed the left arrow key\nnow: 頁2/); assert.match(answers[1], /nothing changed/); assert.match(answers[2], /^FAILED: that was 2 times/);
   assert.deepEqual(b.turned, ["left", "right"]); assert.equal(said("在齊閱翻頁"), 1, "the room hears of it once");
-  await say(["opencode"], [{ do: "turn", to: "left" }]); assert.match(answers[0], /^FAILED: agy is turning/);
+  await say(["opencode"], [{ do: "turn", to: "left" }]); assert.match(answers[0], /^FAILED: agy is working/);
   await sleep(3000); await say(["opencode"], [{ do: "turn", to: "left" }, { do: "turn", to: "left", page: 1 }, { do: "turn", to: "Enter" }]);
   assert.match(answers[0], /^ok/); assert.match(answers[1], /^FAILED: page 1 is behind/); assert.match(answers[2], /^FAILED: turn needs/); assert.equal(b.turned.length, 3);
+});
+
+test("齊閱：代理能按按鈕，房間看得到；付款、登入、被蓋住的不按，跑到內網就退回來", async (t) => {
+  const { b, api, say, state, answers, said } = await start(t, ["agy"], 150, { maxMoves: 6, afterMs: 10 });
+  await api({ do: "open", url: "https://a.example/" }); await until(() => state()?.at === 1);
+  b.buttons = { 目次: {}, 下一章: { href: "https://a.example/2" }, 確認付款: {}, "Sign out": {}, 會員: { login: true }, 蓋住: { covered: true }, 關著: { off: true }, 路由器: { href: "http://192.168.1.1/" }, 看: { many: 3 }, 另開: {}, 溜走: {}, 問: {} };
+  const all = async (...texts) => { await say(["agy"], texts.map((x) => (typeof x === "string" ? { do: "click", text: x } : x))); return [...answers]; };
+  const no = await all("確認付款", "Sign out", "會員", "蓋住", "關著", "路由器", "看", "沒有這個", { do: "click" }, { do: "click", text: "看", nth: 0 });
+  for (const [i, why] of [/for the owner \(付款\)/, /for the owner \(sign out\)/, /logging in/, /lies over it/, /switched off/, /內部網路/, /3 places/, /nothing that can be clicked/, /needs "text"/, /"nth" is/].entries()) assert.match(no[i], new RegExp(`^FAILED: .*${why.source}`));
+  assert.equal(b.clicked.length, 0); assert.equal(said("在齊閱按了"), 0);
+  b.onClick = (x) => { x.title = "目次開了"; }; const [ok] = await all("目次"); assert.match(ok, /^ok, clicked "目次"\S* ?.*\nnow: 目次開了/); assert.equal(said("agy 在齊閱按了「目次」"), 1);
+  // it opens one more page: the answer is about that one
+  b.onClick = () => { b.tabs.push({ target: "new", url: "https://b.example/", title: "新的" }); }; const [more] = await all("另開"); assert.match(more, /^ok, clicked "另開", it opened page 2\nnow: 新的/); await api({ do: "remove", no: 2 }); await until(() => state().at === 1);
+  // somewhere it must not be: back again
+  b.onClick = (x) => { x.url = "http://192.168.1.1/admin"; }; const [away] = await all("溜走"); assert.match(away, /^FAILED: .*內部網路/); assert.equal(b.top.url, "https://a.example/");
+  b.onClick = null; b.dialog = true; const [asks] = await all("問"); assert.match(asks, /^ok, clicked "問", but the page does not answer.*dialog/); b.dialog = false;
 });

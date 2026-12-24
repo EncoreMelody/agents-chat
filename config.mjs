@@ -81,15 +81,18 @@ export const PAGE = {
   chatWidth: 0.42,   // 並排時，群聊佔螢幕寬度的幾成
   maxPages: 12,      // 一個房間最多同時開幾頁（每頁都吃記憶體）
   maxCollect: 10,    // 代理一次最多在背景讀幾個連結
-  maxTurns: 10,      // 代理每次被點名，最多替你翻幾次頁（電子書、簡報）
-  turnMs: 20000,     // 一位代理翻頁後，幾毫秒內別人不能翻同一頁（免得兩位搶著翻）
+  maxMoves: 10,      // 代理每次被點名，最多替你翻頁和點按幾次（合計）
+  moveMs: 20000,     // 一位代理翻頁或點按後，幾毫秒內別人不能動同一頁（免得兩位搶著動）
+  afterMs: 500,      // 點按之後，先等幾毫秒再看結果
   gapSec: 10,        // 背景讀連結時，每頁間隔幾秒（別讓網站以為在攻擊它）
   maxKB: 300,        // 一頁最多抓幾 KB 文字
   keep: 40,          // 每個房間留最近幾份抓下來的檔案
   pollMs: 2000,      // 隔多久看一次視窗換到哪一頁
   sameMs: 4000,      // 這段時間內被叫醒的代理，看的是同一份
   // 網址裡有這些字的連結，代理不會自己去按
+  // 代理也不會按有這些字的按鈕，和下面 neverClick 的字
   never: ["logout", "log-out", "signout", "sign-out", "delete", "remove", "unsubscribe", "checkout", "purchase", "payment", "登出", "刪除", "取消訂閱", "結帳", "付款"],
+  neverClick: ["log out", "sign out", "buy", "pay now", "place order", "移除", "註銷", "購買", "訂購", "下單", "轉帳", "匯款", "送出訂單"],
 };
 
 // ---- 看圖小幫手 ----

@@ -118,3 +118,46 @@ export function findText(text, color, name) {
   r.startContainer.parentElement.scrollIntoView({ block: "center", behavior: "smooth" });
   return { found: true };
 }
+
+/** Would an arrow key change a field of the page instead of turning it? */
+export function inField() {
+  let e = document.activeElement;
+  for (let next; e && (next = e.shadowRoot?.activeElement ?? (e.tagName === "IFRAME" && e.contentDocument?.activeElement)); ) e = next;
+  return Boolean(e && (e.isContentEditable || /^(INPUT|TEXTAREA|SELECT|VIDEO|AUDIO|IFRAME)$/.test(e.tagName) || /^(slider|spinbutton|radio|tab|menuitem|option|listbox|combobox|textbox|treeitem|gridcell)/.test(e.getAttribute("role") ?? "")));
+}
+
+/** Finds what can be clicked and carries these words, and brings it into view. It clicks nothing: the caller decides.
+ *  nth counts from the top when several carry them. x and y are where to click. */
+export async function findButton(text, nth) {
+  const bare = (s) => (s ?? "").replace(/\s+/g, "").toLowerCase(), flat = (s) => (s ?? "").replace(/\s+/g, " ").trim();
+  const CAN = "button,a[href],summary,[onclick],input[type=button],input[type=submit],input[type=reset],input[type=checkbox],input[type=radio],"
+    + ["button", "link", "tab", "menuitem", "option", "checkbox", "radio", "switch"].map((r) => `[role=${r}]`).join();
+  const names = (e) => [e.innerText, e.getAttribute("aria-label"), e.title, /^(button|submit|reset)$/.test(e.type) ? e.value : "", e.labels?.[0]?.innerText, e.querySelector("img[alt]")?.alt, e.querySelector("svg[aria-label]")?.getAttribute("aria-label")].map(flat).filter(Boolean);
+  const all = [], want = bare(text);
+  const look = (root) => {
+    for (const e of root.querySelectorAll("*")) {
+      if (e.shadowRoot) look(e.shadowRoot);
+      if (/^I?FRAME$/.test(e.tagName)) { try { if (e.contentDocument) look(e.contentDocument); } catch { /* another site */ } continue; }
+      if (e.matches(CAN) && e.getClientRects().length && getComputedStyle(e).visibility !== "hidden") all.push({ e, names: names(e) });
+    }
+  };
+  look(document);
+  let hits = all.filter((x) => x.names.some((n) => bare(n) === want));
+  if (!hits.length && want.length > 1) hits = all.filter((x) => x.names.some((n) => n.length < 80 && bare(n).includes(want)));
+  hits = hits.filter((x) => !hits.some((y) => y !== x && x.e.contains(y.e))); // the inner one of two
+  const hit = hits[(nth ?? 1) - 1];
+  if (!hit || (hits.length > 1 && nth === null)) return { count: hits.length };
+  const { e } = hit, link = e.closest("a[href]");
+  e.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  await new Promise((r) => setTimeout(r, 400));
+  const b = e.getClientRects()[0];
+  if (!b) return { count: 0 };
+  let x = b.left + b.width / 2, y = b.top + b.height / 2;
+  const top = e.getRootNode().elementFromPoint(x, y);
+  for (let w = e.ownerDocument.defaultView; w !== window; w = w.parent) { const f = w.frameElement, r = f.getBoundingClientRect(); x += r.left + f.clientLeft; y += r.top + f.clientTop; }
+  return {
+    count: hits.length, x, y, names: hit.names, href: link && /^(?!javascript:)/i.test(link.href) ? link.href : null,
+    off: Boolean(e.disabled || e.getAttribute("aria-disabled") === "true"), covered: !(top && (top === e || e.contains(top) || top.getRootNode().host === e)),
+    login: Boolean(!link && e.closest("form")?.querySelector("input[type=password]")),
+  };
+}

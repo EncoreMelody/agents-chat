@@ -277,7 +277,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const got = [look.file, !inBox && look.picture].filter(Boolean).map((f) => files.describe(f));
     const list = ["Files with this message (the page as text, and a picture of the owner's screen):", ...got.map((f) => `- ${f.path} (${f.kind}, ${Math.max(1, Math.round(f.size / 1024))} KB)`)].join("\n");
     const all = prompts.fill("page", { no: look.no, others: fenced(pages.others(room, look.no)) || "(none)", title: look.title.replace(/\s+/g, " ").slice(0, 200), url: look.url.slice(0, 1000), where: look.where == null ? "the whole page fits on the screen" : `${look.where}%`, files: list,
-      view: fenced(look.view), selected: fenced(look.selected) || "(nothing)", request: slash(join(WORKSPACE, "outbox", agent, `${wakeId}-page-1.json`)), answer: slash(join(WORKSPACE, "pages", room, `${wakeId}-1.md`)), max: PAGE.maxCollect, gap: PAGE.gapSec, turns: PAGE.maxTurns });
+      view: fenced(look.view), selected: fenced(look.selected) || "(nothing)", request: slash(join(WORKSPACE, "outbox", agent, `${wakeId}-page-1.json`)), answer: slash(join(WORKSPACE, "pages", room, `${wakeId}-1.md`)), max: PAGE.maxCollect, gap: PAGE.gapSec, moves: PAGE.maxMoves });
     return `\n\n${inBox ? `${all.split("\n### ")[0].trimEnd()}\n- You cannot do anything on the page from where you are, nor read the other pages: the owner can bring another one to the front and ask again.` : all}`;
   }
   // An agent wants something done on the page: outbox/<agent>/<wake>-page-<n>.json
@@ -302,7 +302,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
         if (!c) continue;
         if (!b.look) { answer("FAILED: no page was given to you with this message", true); continue; }
         b.steps = (b.steps ?? Promise.resolve()).then( // one after the other, also when it writes several at once
-          () => pages.act(b.room, b.look, c, { name: agent, label: MEMBERS[agent]?.label ?? agent, color: MEMBERS[agent]?.color ?? "#888", turns: () => (b.turns = (b.turns ?? 0) + 1) }, answer))
+          () => pages.act(b.room, b.look, c, { name: agent, label: MEMBERS[agent]?.label ?? agent, color: MEMBERS[agent]?.color ?? "#888", moves: (n = 1) => (b.moves = (b.moves ?? 0) + n) }, answer))
           .then((look) => { if (look) b.look = look; }, (e) => { log(`${agent}: ${c.do} on the page: ${e.message}`); answer(`FAILED: ${e.message}`, true); });
       }
     }
@@ -837,7 +837,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const inbox = slash(join(WORKSPACE, "inbox", name, "w-example.md")), reply = slash(join(WORKSPACE, "outbox", name, "w-example.md"));
     if (part === "wake") return wakeText({ name, news: false, room: "lobby (大廳)", members: names.map(called).join(", "), handoffs: LIMITS.maxHandoffs, reply, header: header("lobby", "m-example"), messages: `<message id="m-example" from="owner" to="${name}" time="${iso(Date.now())}" ADDRESSED TO YOU>\n（你在房間裡打的話）\n</message>` });
     if (part === "rules") return prompts.rules();
-    if (part === "page") return prompts.fill("page", { no: 1, others: "2. （另一頁的標題） | https://example.com/two", title: "（網頁標題）", url: "https://example.com/", where: "35%", files: "（文字檔和畫面的位置）", view: "（你螢幕上的文字）", selected: "（你選取的文字）", request: reply.replace(/\.md$/, "-page-1.json"), answer: slash(join(WORKSPACE, "pages", "lobby", "w-example-1.md")), max: PAGE.maxCollect, gap: PAGE.gapSec, turns: PAGE.maxTurns });
+    if (part === "page") return prompts.fill("page", { no: 1, others: "2. （另一頁的標題） | https://example.com/two", title: "（網頁標題）", url: "https://example.com/", where: "35%", files: "（文字檔和畫面的位置）", view: "（你螢幕上的文字）", selected: "（你選取的文字）", request: reply.replace(/\.md$/, "-page-1.json"), answer: slash(join(WORKSPACE, "pages", "lobby", "w-example-1.md")), max: PAGE.maxCollect, gap: PAGE.gapSec, moves: PAGE.maxMoves });
     return prompts.fill(part, { inbox, reply, rules: RULES, folder, id: "t-example", title: "（標題）", body: "（你寫的內容）", files: "",
       me: "hermes", in: "/opt/data/agents-chat/in", out: "/opt/data/agents-chat/out", ...(part === "relay" && { rules: "（群聊規則全文）", inbox: "（每次叫醒的說明）" }),
       ...(part === "look" && { files: "- 1.png", question: "（你在群裡問的話）" }), ...(part === "pictures" && { seen: "（小幫手看到的內容）" }) });
