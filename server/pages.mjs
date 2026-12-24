@@ -243,6 +243,17 @@ ${list || "(none)"}
       const r = await this.chrome.scroll(p.target, c.to);
       return fresh(`ok, ${r.where}% down${r.more ? ", the page loaded more" : ""}`);
     }
+    if (c.do === "turn") {
+      if (!["left", "right"].includes(c.to)) throw new Error('turn needs "to": left or right');
+      if (p.no !== this.rooms[room]?.at) throw new Error(`page ${p.no} is behind another one; only the page in front can be turned`);
+      if (p.turner && p.turner.name !== who.name && Date.now() - p.turner.at < this.settings.turnMs) throw new Error(`${p.turner.name} is turning pages there right now. Work with what you see, or try again in ${Math.ceil(this.settings.turnMs / 1000)} seconds`);
+      const n = who.turns();
+      if (n > this.settings.maxTurns) throw new Error(`that was ${this.settings.maxTurns} times for this message, the owner decides whether to go on`);
+      p.turner = { name: who.name, at: Date.now() };
+      if (n === 1) this.say(room, `${who.label} 在齊閱翻頁，你的畫面會跟著動`);
+      const moved = await this.chrome.turn(p.target, c.to);
+      return fresh(moved ? `ok, pressed the ${c.to} arrow key` : `ok, pressed the ${c.to} arrow key, but nothing changed on the screen`);
+    }
     if (c.do === "mark") {
       if (typeof c.text !== "string" || !c.text.trim() || c.text.length > 500) throw new Error('mark needs "text": exact words from the page, 500 letters at most');
       const r = await this.chrome.mark(p.target, c.text, who.color, who.name);

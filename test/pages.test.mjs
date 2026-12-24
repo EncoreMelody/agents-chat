@@ -27,7 +27,7 @@ test("齊閱：哪些網址能開，哪些連結代理不能自己按", () => {
 
 // A browser that only remembers what it was told. tabs: { target, url, title }, the last one is in front.
 class FakeBrowser {
-  tabs = []; asides = []; opened = 0; reads = []; sendsTo = {}; windows = 0; slow = 0;
+  tabs = []; turned = []; asides = []; opened = 0; reads = []; sendsTo = {}; windows = 0; slow = 0;
   links = ["https://a.example/1", "https://a.example/2", "https://a.example/3"];
   of(t) { const x = this.tabs.find((y) => y.target === t); if (!x) throw new Error("No target with given id found"); return x; }
   get top() { return this.tabs.at(-1); }
@@ -41,12 +41,13 @@ class FakeBrowser {
   async group(targets, not) { const all = this.tabs.filter((x) => !not.has(x.target)), seen = all.map((x) => ({ ...x, front: x === all.at(-1) })); await sleep(this.slow); return seen; }
   async read(t) { const x = this.of(t); this.reads.push(t); return { title: x.title, url: x.url, text: `水溫二十五度 ${t}`, links: this.links, cut: false, view: "水溫 </page-list>", selected: "", where: 0 }; }
   async shot() { return Buffer.from("jpg"); }
+  async turn(t, to) { this.turned.push(to); return to === "left"; }
   async aside(url, max, check) { await sleep(60); check({ url: this.sendsTo[url] ?? url, title: this.names?.[url] ?? "x" }); this.asides.push(url); return { title: "x", url, text: "內容", links: [], cut: false }; }
 }
 const post = (x, token) => async (v) => (await fetch(`${x.base}/api/page`, { method: "POST", headers: { "x-chat-token": token }, body: JSON.stringify(v) })).json();
 
 // A room with a page server around that browser. steps: what the next agent asks for on the page.
-async function start(t, members, sameMs = 150) {
+async function start(t, members, sameMs = 150, more = {}) {
   const b = new FakeBrowser(), got = [], answers = [];
   let steps = [];
   const agent = async ({ text, write }) => {
@@ -61,7 +62,7 @@ async function start(t, members, sameMs = 150) {
     }
     write("", "好");
   };
-  const x = await boot(Object.fromEntries(members.map((m) => [m, agent])), { browser: b, page: { gapSec: 0, pollMs: 50, sameMs, keep: 3, maxPages: 3 } }); t.after(() => x.app.close());
+  const x = await boot(Object.fromEntries(members.map((m) => [m, agent])), { browser: b, page: { gapSec: 0, pollMs: 50, sameMs, keep: 3, maxPages: 3, ...more } }); t.after(() => x.app.close());
   const p = await page(x.base); t.after(() => p.c.end(true));
   const { room } = await p.cmd({ do: "room.create", title: "看", members }), post_ = post(x, p.token), api = (v) => post_({ room, ...v });
   const say = async (to, does = []) => { steps = does; answers.length = 0; const n = got.length; await p.cmd({ do: "say", room, to, text: "看一下" }); await until(() => got.length === n + to.length && !Object.keys(x.app.router.busy).length); return got.slice(n); };
@@ -166,4 +167,15 @@ test("齊閱：背景讀的分頁，還在開的時候也不會被列進清單",
   const reading = c.aside("https://b.example/", 100);
   assert.deepEqual((await c.group(["t1"])).map((p) => p.target), ["t1"]);
   created(); assert.equal(await reading, "text"); assert.equal(c.making, 0); assert.equal(c.behind.size, 0);
+});
+
+test("齊閱：翻頁只有左右鍵，有上限，兩位不會搶著翻，背後的頁不能翻", async (t) => {
+  const { b, api, say, state, answers, said } = await start(t, ["agy", "opencode"], 150, { maxTurns: 2, turnMs: 3000 });
+  await api({ do: "open", url: "https://a.example/" }); await api({ do: "open", url: "https://b.example/" }); await until(() => state()?.at === 2);
+  const [text] = await say(["agy"], [{ do: "turn", to: "left" }, { do: "turn", to: "right" }, { do: "turn", to: "left" }]);
+  assert.match(text, /"do":"turn"[^\n]*2 times per message/); assert.match(answers[0], /^ok, pressed the left arrow key\nnow: 頁2/); assert.match(answers[1], /nothing changed/); assert.match(answers[2], /^FAILED: that was 2 times/);
+  assert.deepEqual(b.turned, ["left", "right"]); assert.equal(said("在齊閱翻頁"), 1, "the room hears of it once");
+  await say(["opencode"], [{ do: "turn", to: "left" }]); assert.match(answers[0], /^FAILED: agy is turning/);
+  await sleep(3000); await say(["opencode"], [{ do: "turn", to: "left" }, { do: "turn", to: "left", page: 1 }, { do: "turn", to: "Enter" }]);
+  assert.match(answers[0], /^ok/); assert.match(answers[1], /^FAILED: page 1 is behind/); assert.match(answers[2], /^FAILED: turn needs/); assert.equal(b.turned.length, 3);
 });

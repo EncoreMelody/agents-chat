@@ -25,6 +25,7 @@ Other pages open there, by number. The owner may call them 第 2 頁 or just 2:
 Only when the question needs it. Write one JSON file per step: {request} , then the same name with -2, -3 and so on. The answer appears within seconds in {answer} , then -2, -3. Read it before the next step.
 - `{"do":"look"}` the page as it is now, as text and picture. `{"do":"look","page":2}` reads another page of the list (text only, it is behind this one); do that for every page you are asked to compare
 - `{"do":"scroll","to":"down"}` also up, top, bottom. The owner's window moves too
+- `{"do":"turn","to":"left"}` presses the ← key once (also right): for e-books and slides that turn pages with it and do not scroll. The owner's screen turns too, so only when the owner wants it, {turns} times per message at most. Compare the page number before and after to see which way is forward: Chinese books in vertical text go on to the left. The text of such a reader is often missing, then the picture is all there is; if you cannot see pictures, say so
 - `{"do":"mark","text":"exact words from the page"}` marks them in your colour on the owner's screen: use it to show which sentence you mean
 - `{"do":"open","link":12}` the owner's window goes to that link
 - `{"do":"collect","links":[3,4,5]}` reads up to {max} linked pages in the background, {gap} seconds apart, each into a file of its own. The answer file grows; it is complete when its last line is DONE

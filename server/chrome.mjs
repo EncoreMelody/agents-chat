@@ -147,6 +147,19 @@ export class Chrome {
   async read(target, max) { return this.run(target, readPage, max); }
   async shot(target) { return this.inside(target, async (s) => Buffer.from((await this.call("Page.captureScreenshot", { format: "jpeg", quality: 70 }, s, 8000)).data, "base64")); }
   async scroll(target, to) { return this.run(target, scrollPage, to); }
+  /** One press of ← or →, for readers that turn pages with it. True when something changed on the screen. */
+  async turn(target, to) {
+    if (await this.run(target, inField)) throw new Error("the owner is typing or choosing something on the page, an arrow key would change it there. Ask them to click on the book once");
+    const before = await this.shot(target), key = to === "left" ? "ArrowLeft" : "ArrowRight";
+    await this.inside(target, async (s) => {
+      for (const type of ["rawKeyDown", "keyUp"]) await this.call("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: to === "left" ? 37 : 39 }, s, 6000);
+    });
+    for (let i = 0; i < 8; i++) {
+      await pause(300);
+      if (!before.equals(await this.shot(target))) { await pause(700); return true; } // the page may still be sliding in
+    }
+    return false;
+  }
   async mark(target, text, color, name) { return this.run(target, findText, text, color, name); }
   /** Reads another page without taking the owner away from this one. */
   async aside(url, max, check = () => {}) {
@@ -158,6 +171,12 @@ export class Chrome {
   /** A browser for tests says so to every web site, and gets no further where they want to see a human. */
   async isTest() { try { return (await this.call("Browser.getBrowserCommandLine")).arguments.includes("--enable-automation"); } catch { return false; } } // others do not answer this
   stop() { this.ws?.close(); }
+}
+// Runs in the page: would an arrow key change a field instead of turning the page?
+function inField() {
+  let e = document.activeElement;
+  for (let next; e && (next = e.shadowRoot?.activeElement ?? (e.tagName === "IFRAME" && e.contentDocument?.activeElement)); ) e = next;
+  return Boolean(e && (e.isContentEditable || /^(INPUT|TEXTAREA|SELECT|VIDEO|AUDIO|IFRAME)$/.test(e.tagName) || /^(slider|spinbutton|radio|tab|menuitem|option|listbox|combobox|textbox|treeitem|gridcell)/.test(e.getAttribute("role") ?? "")));
 }
 /** The page in between, where a web site finds out whether a human is there. */
 export const isCheck = (title) => /^(請稍候|请稍候|Just a moment|Verifying you are human|Checking your browser)/i.test(title);
