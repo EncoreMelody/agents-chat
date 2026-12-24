@@ -17,4 +17,7 @@ export default function Face({ a }) {
   return <i className={`face ${tone(a)}`} style={{ "--who": a.color }} title={stateWord(a)}><i className={icon.plain ? "mono" : ""} style={draw(icon)} />{badge(a) && <span className="no">{badge(a)}</span>}</i>;
 }
 
+// Only the picture, without the state light.
+export function Mark({ a }) { const icon = ICONS[a.icon] ?? ICONS.agent; return <i className="face"><i className={icon.plain ? "mono" : ""} style={draw(icon)} /></i>; }
+
 export const Icon = ({ name }) => <i className="glyph" aria-hidden="true" style={draw(ICONS[name])} />;

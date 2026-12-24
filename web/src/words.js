@@ -12,6 +12,18 @@ export function tone(a) {
   if (a.attention || a.state === "blocked" || a.state === "error") return "bad";
   return a.state === "working" ? "busy" : a.state === "unknown" ? "wait" : "ok";
 }
+// ---- what stands beside the small scene while an agent works; change the words as you like, then npm run build ----
+export const STEPS = {
+  wait: "有空，馬上送過去",
+  busy: "正在忙別的，忙完就輪到這則",
+  away: "不在場，叫起來之後才會看到",
+  send: "收到通知了，正要打開",
+  read: "正在讀你的訊息",
+  work: "動工中",
+  end: "回答好了，正在收尾",
+  ask: "停著等你回答，問題在「等你回答」那一欄",
+};
+export const since = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`; };
 export const clock = (ts) => new Date(ts).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 // What the usual answers in a terminal mean. Only wording that is certain; anything else is shown as it is.

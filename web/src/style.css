@@ -121,8 +121,20 @@ table { border-collapse: collapse; font-size: 14px; min-width: 60%; } th, td { t
 .sys details ul { list-style: none; margin: 4px 0 4px 6px; padding-left: 12px; border-left: 2px solid var(--line); } .sys details li { padding: 2px 0; }
 .sys code { font: 12.5px/1.5 "Cascadia Mono", Consolas, monospace; }
 .empty { color: var(--soft); list-style: none; }
-.typing { font-size: 13.5px; color: var(--soft); padding: 4px 0; } .typing b { color: var(--who); }
-.typing i { display: inline-block; width: 4px; height: 4px; margin-left: 4px; border-radius: 50%; background: var(--who); animation: beat 1s infinite; } .typing i:nth-of-type(2) { animation-delay: .2s; } .typing i:nth-of-type(3) { animation-delay: .4s; }
+.msg.ack > :not(header) { color: var(--soft); }
+.typing { display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--soft); padding: 4px 0; } .typing b { color: var(--who); } .typing time { margin-left: 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The scene: the icon jumps over a block that comes towards it. One round is --t; the jump is highest when the block is under it. */
+.scene { --t: 1.5s; flex: none; position: relative; width: 84px; height: 36px; overflow: hidden; border-bottom: 2px solid var(--line); }
+.scene > .face { position: absolute; left: 14px; bottom: 0; }
+.scene::after { content: ""; position: absolute; left: 0; bottom: 0; width: 5px; height: 9px; border-radius: 2px 2px 0 0; background: var(--who); opacity: .55; transform: translateX(66px); }
+.scene.s-work > .face { animation: jump var(--t) infinite; } .scene.s-work::after { animation: come var(--t) linear infinite; }
+@keyframes come { from { transform: translateX(86px); } to { transform: translateX(-8px); } }
+@keyframes jump { 0%, 46% { transform: none; animation-timing-function: cubic-bezier(.2, .7, .4, 1); } 70% { transform: translateY(-14px) rotate(-8deg); animation-timing-function: cubic-bezier(.6, 0, .8, .3); } 94%, 100% { transform: none; } }
+.scene.s-read > .face { animation: nod 1.8s ease-in-out infinite; } @keyframes nod { 0%, 100% { transform: rotate(-12deg); } 50% { transform: rotate(12deg) translateX(5px); } }
+.scene.s-send > .face { animation: land .5s ease-out; } @keyframes land { from { transform: translateY(-34px); } 70% { transform: translateY(0); } 85% { transform: translateY(-4px); } }
+.scene.s-wait > .face, .scene.s-busy > .face { animation: beat 2.4s ease-in-out infinite; } .scene.s-away > .face { filter: grayscale(1); opacity: .5; }
+.scene.s-wait::after, .scene.s-busy::after, .scene.s-away::after, .scene.s-read::after, .scene.s-send::after, .scene.s-end::after { display: none; }
+.scene.s-ask { border-color: var(--bad); } .scene.s-ask::after { height: 22px; background: var(--bad); transform: translateX(42px); }
 .newer { position: absolute; left: 50%; translate: -50%; bottom: 170px; z-index: 2; background: var(--go); color: var(--go-ink); border: 0; border-radius: 16px; font-size: 13px; }
 
 .c-stack { display: grid; gap: 10px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; }
@@ -151,7 +163,7 @@ table { border-collapse: collapse; font-size: 14px; min-width: 60%; } th, td { t
 .replying { display: flex; justify-content: space-between; font-size: 13px; color: var(--soft); margin-bottom: 5px; }
 .toast { position: fixed; left: 50%; bottom: 24px; translate: -50%; max-width: min(560px, 92vw); background: var(--bad); color: var(--panel); padding: 9px 16px; border-radius: 6px; z-index: 9; }
 
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
 .newroom .old { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--soft); }
 
 .body { flex: 1; min-height: 0; display: flex; } .body .wall { min-width: 0; }

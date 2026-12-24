@@ -213,6 +213,7 @@ export class Router {
     return {
       ...room, waiting,
       working: Object.entries(this.busy).filter(([, b]) => b.room === id).map(([a]) => a),
+      doing: Object.fromEntries(Object.entries(this.busy).filter(([, b]) => b.room === id).map(([a, b]) => [a, { at: b.at, step: b.posted ? "end" : b.acked ? "work" : b.started ? "read" : "send" }])),
       queued: this.queue.filter((q) => q.room === id).map((q) => q.agent),
     };
   }

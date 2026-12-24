@@ -28,7 +28,7 @@ test("取名和排序：用最小的空號，跳過設定檔已有的，排在�
 test("多開一位：本尊在忙，第二件工作由 agy-2 同時做，各自交卷", async (t) => {
   let open = 0, most = 0;
   const work = (who) => async ({ text, write }) => {
-    most = Math.max(most, ++open); await sleep(700); open--;
+    most = Math.max(most, ++open); await until(() => most === 2); open--; // each waits for the other: only possible when both are at work
     const id = /ADDRESSED TO YOU>[\s\S]*?tasks\/(t-[a-z0-9-]+)/.exec(text)[1]; // the other one's job is in the text too
     writeFileSync(join(x.dir, "ws", "tasks", id, "RESULT.md"), `${who} 做完\nSTATUS: done\n`); write("", `${who} 交了`);
   };

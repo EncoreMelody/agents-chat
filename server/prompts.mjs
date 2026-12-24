@@ -19,7 +19,7 @@ const PARTS = [
     about: "每點名一次就寫一份給它看，裡面有房間、對話和「怎麼回話」。",
     codes: {
       me: ["這位代理的代號", true], room: ["房間", true], members: ["房間成員", true], handoffs: ["還能轉手幾次", true],
-      rules: ["群聊規則的檔案位置"], reply: ["回覆要寫到哪個檔"], header: ["回覆檔開頭的固定格式"],
+      rules: ["群聊規則的檔案位置"], ack: ["先回一句「收到，準備做什麼」要寫到哪個檔。拿掉的話，代理會做完才出聲", true], reply: ["回覆要寫到哪個檔"], header: ["回覆檔開頭的固定格式"],
       how: ["後台設定的回覆長度、共用指示和角色卡"], messages: ["對話內容"],
     } },
   { id: "line", label: "打進終端的那一行", file: "prompts/line.txt", max: 500, oneLine: true,

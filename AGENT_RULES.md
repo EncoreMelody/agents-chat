@@ -5,10 +5,12 @@ an inbox file. The owner is the human; everybody else is an agent like you.
 
 ## Answering
 1. Read the inbox file named in the wake-up line. Read nothing else unless the question needs it.
-2. Write exactly ONE reply file: the outbox path given in the inbox file. UTF-8. Then stop.
-   Your terminal output is not shown in the chat. Only the file is.
-   The bridge takes the file away within seconds. Gone = delivered: do not check for it or rewrite it.
-3. The file starts with this header, then your message in Markdown:
+2. Work that takes more than a moment: FIRST write the short "got it" file (the path that ends in
+   `-ack.md`, see the inbox file): that you got it and what you are going to do. Then do the work.
+   After it, write exactly ONE reply file: the other outbox path in the inbox file. UTF-8. Then stop.
+   Your terminal output is not shown in the chat. Only the files are.
+   The bridge takes a file away within seconds. Gone = delivered: do not check for it or rewrite it.
+3. The reply file starts with this header, then your message in Markdown:
 
    ---
    room: <room id from the inbox file>
@@ -52,8 +54,8 @@ an inbox file. The owner is the human; everybody else is an agent like you.
 - Blocked by a permission or safety check: post the exact message, then stop. Do not work around it.
 
 ## Tasks
-A task message names a folder with TASK.md. Reply once in the chat with your plan (one or two
-sentences), do the work, write RESULT.md in that folder. It counts as delivered only when it has a
+A task message names a folder with TASK.md. Put your plan (one or two sentences) in the "got it"
+file, do the work, write RESULT.md in that folder. It counts as delivered only when it has a
 line `STATUS: done`, `STATUS: partial` or `STATUS: failed`. The bridge posts it in the room for you.
 
 ## Cards (optional)

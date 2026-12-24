@@ -9,6 +9,7 @@ import { fold, sumUp } from "./fold.js";
 import { speaker } from "./twins.js";
 import Composer from "./Composer.jsx";
 import { Icon } from "./Face.jsx";
+import Working from "./Working.jsx";
 
 class Guard extends React.Component {
   state = { broken: false };
@@ -43,7 +44,7 @@ const Message = React.memo(function Message({ m, agents, onReply, onSay }) {
     <li className={`msg ${m.from === "owner" ? "mine" : ""} ${m.type}`} style={{ "--who": who?.color ?? "var(--ink)" }}>
       <header><b>{m.from === "owner" ? "主人" : who?.label ?? m.from}</b>{who?.title && <span className="role">{who.title}</span>}
         {m.mentions?.length > 0 && <span className="to">→ {m.mentions.map((x) => (x === "owner" ? "主人" : x)).join("、")}</span>}
-        {m.type === "request" && <span className="tag">派工</span>}{m.type === "result" && <span className="tag">交卷</span>}
+        {m.type === "request" && <span className="tag">派工</span>}{m.type === "result" && <span className="tag">交卷</span>}{m.type === "ack" && <span className="tag" title="先回一聲，做完會再回報">收到</span>}
         {m.via === "terminal" && <span className="tag" title="直接在它的終端裡說的">終端</span>}<time>{clock(m.ts)}</time><button type="button" className="quiet reply" onClick={() => onReply(m)}>回覆</button></header>
       <FilesHere.Provider value={m.files ?? NONE}>
         {parts.map((p, i) => (p.card != null ? <Card key={i} code={p.card} onSay={(t) => onSay(m, t)} /> : <Markdown key={i} text={p.text} agents={agents} />))}
@@ -76,11 +77,12 @@ export default function Room({ onRename, room, messages, agents, tasks, fail, li
   const stick = useRef(true);
   const [behind, setBehind] = useState(false);
   const working = agents.filter((a) => room.working.includes(a.name));
+  const waiting = room.paused ? NONE : agents.filter((a) => !room.working.includes(a.name) && room.queued?.includes(a.name));
   const open = tasks.filter((t) => t.room === room.id && t.state === "open");
 
   useLayoutEffect(() => {
     if (stick.current) list.current.scrollTop = list.current.scrollHeight; else setBehind(true);
-  }, [messages.length, working.length]);
+  }, [messages.length, working.length, waiting.length]);
   useEffect(() => {
     const el = list.current; // cards change height after they render
     const ro = new ResizeObserver(() => { if (stick.current) el.scrollTop = el.scrollHeight; });
@@ -114,7 +116,7 @@ export default function Room({ onRename, room, messages, agents, tasks, fail, li
       <ol className="log" ref={list} onScroll={onScroll} tabIndex={0} aria-label="對話">
         {!messages.length && <li className="empty">還沒有人說話。在下面 @ 一位代理開始。</li>}
         {rows.map(({ m, answers }) => (answers ? <Answers key={answers[0].id} list={answers} agents={agents} /> : <Message key={m.msg_id} m={m} agents={agents} onReply={setReply} onSay={onSay} />))}
-        {working.map((a) => <li key={a.name} className="typing" style={{ "--who": a.color }}><b>{a.label}</b> {a.state === "blocked" ? "停著等你回答，問題在「等你回答」那一欄" : "正在處理"}<i /><i /><i /></li>)}
+        {[...working, ...waiting].map((a) => <Working key={a.name} a={a} room={room} />)}
       </ol>
       {behind && <button type="button" className="newer" onClick={() => { stick.current = true; setBehind(false); list.current.scrollTop = list.current.scrollHeight; }}>有新訊息 ↓</button>}
       {room.waiting.map((w) => <div className="banner stop" key={w.thread}><span>這串轉手到上限了，{w.held.join("、")} 在等</span><button type="button" onClick={() => run({ do: "thread.continue", thread: w.thread })}>繼續</button></div>)}

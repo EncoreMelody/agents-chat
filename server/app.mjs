@@ -27,6 +27,7 @@ const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; font-src 'self' data:; connect-src 'self'; frame-src 'self' http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const HISTORY = 200; // messages per room sent to a page when it opens
 const MAX_TEXT = 20000;
+const MAX_ACK = 600; // "got it": longer than that is an answer
 
 // aedes calls read() once per "readable" event and expects everything that is buffered. On this Node a
 // read() returns a single chunk, so an MQTT packet split over several WebSocket frames never completed.
@@ -182,7 +183,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const msg = { protocol: "agents-chat/1", msg_id: id("m"), room, from, to, type, in_reply_to: reply_to, thread_id: thread, ts: iso(at), body, ...(via && { via }), ...(task && { task }) };
     if (from !== "system") { const f = filesOf(body, given); if (f.length) msg.files = f; }
     let result = { notices: [], mentions: [] };
-    if (from === "system" || via) { // what was said in a terminal is only shown: it wakes nobody and answers nothing
+    if (from === "system" || via || type === "ack") { // what was said in a terminal, and "got it", is only shown: it wakes nobody and answers nothing
       msg.thread_id = thread ?? (via ? msg.msg_id : null);
     } else {
       result = router.accept({ id: msg.msg_id, room, from, to, thread, at });
@@ -268,7 +269,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     let from = Math.max(0, all.length - CONTEXT.maxMessages, Math.min(mine + 1, firstAsked < 0 ? all.length : firstAsked));
     const cut = blank[wake.agent];
     if (cut) { const i = all.findIndex((m) => m.ts > cut); from = Math.max(from, i < 0 ? all.length : i); }
-    let picked = all.slice(from).filter((m) => m.from !== "system");
+    let picked = all.slice(from).filter((m) => m.from !== "system" && m.type !== "ack"); // "got it" is for the owner: nobody pays for reading it again
     // Older ones that still belong here: a message that waited, and one the owner pointed at with "回覆" after a new conversation.
     const quoted = new Set(cut ? all.filter((m) => asked.has(m.msg_id) && m.in_reply_to).map((m) => m.in_reply_to) : []);
     picked.unshift(...all.slice(0, from).filter((m) => m.from !== "system" && (asked.has(m.msg_id) || (quoted.has(m.msg_id) && m.ts <= cut))));
@@ -292,7 +293,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const path = join(WORKSPACE, "inbox", wake.agent, `${wakeId}.md`);
     writeFileSync(path, `\uFEFF${wakeText({
       name: wake.agent, room: `${wake.room} (${room.title})`, members: room.members.map(called).join(", "), handoffs: Math.max(0, LIMITS.maxHandoffs - (thread?.handoffs ?? 0)),
-      reply, header: header(wake.room, target), messages: talk.join("\n").trimEnd(), news: rulesSeen[wake.agent] !== prompts.rulesMark(),
+      ack: reply.replace(/\.md$/, "-ack.md"), reply, header: header(wake.room, target), messages: talk.join("\n").trimEnd(), news: rulesSeen[wake.agent] !== prompts.rulesMark(),
     })}\n`);
     return { path: slash(path), reply };
   }
@@ -347,12 +348,24 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   function roomOfWake({ name, file }) {
     try { return /^room: (\S+)/m.exec(readFileSync(join(WORKSPACE, "inbox", name, file), "utf8"))?.[1] ?? null; } catch { return null; }
   }
+  // "Got it, I am going to…", written before the work. It is not the answer: the bridge goes on waiting for that one.
+  const ACK = /-ack\.md$/i;
+  function gotIt(item) {
+    const file = item.file.replace(ACK, ".md"), b = router.busy[item.name], mine = b && `${b.wakeId}.md` === file;
+    const room = mine ? b.room : roomOfWake({ name: item.name, file });
+    const { body } = outbox.read(item); // some write the header here too
+    outbox.done(item);
+    if (!body || !room || !router.rooms[room]?.members.includes(item.name) || (mine && b.posted)) return; // too late to be of use
+    if (mine) b.acked = true;
+    post({ room, from: item.name, type: "ack", body: body.length > MAX_ACK ? `${body.slice(0, MAX_ACK)}…` : body, reply_to: mine ? b.msgIds.at(-1) : null, thread: mine ? b.thread : null });
+  }
   function collectPosts(now) {
     for (const item of outbox.scan(now)) {
       const busy = router.busy[item.name];
       let where = busy?.room ?? roomOfWake(item);
       try {
         if (outbox.isRepeat(item)) { outbox.drop(item); log(`${item.name}: same reply written again, ignored`); continue; }
+        if (ACK.test(item.file)) { gotIt(item); continue; }
         const { head, to: said, body } = outbox.read(item);
         const to = said.map(byLabel);
         const room = head.room || where;
@@ -425,7 +438,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
         b.stoppedAt ??= now;
         if (now - b.stoppedAt < LIMITS.settleMs * 3) continue; // let the last file settle
         router.release(agent); dirty = true;
-        if (!b.posted) notice(b.room, `${agent} 這一輪講完了，但沒有發言（終端 ${t.address}，狀態 ${t.state}）`, b.thread);
+        if (!b.posted) notice(b.room, `${agent} ${b.acked ? "說了收到就停下來，沒有交出結果" : "這一輪講完了，但沒有發言"}（終端 ${t.address}，狀態 ${t.state}）`, b.thread);
         continue;
       }
       b.stoppedAt = undefined;
