@@ -29,7 +29,7 @@ const PARTS = [
     about: "房間開著齊閱時，接在「每次叫醒的說明」後面。告訴代理你正在看哪一頁、內容放在哪，以及它能在那一頁做什麼。",
     codes: {
       no: ["這一頁的編號"], others: ["同一個視窗裡的其他頁"], title: ["網頁的標題"], url: ["網址"], where: ["捲到哪裡", true], files: ["抓下來的文字和畫面"], view: ["你螢幕上看得到的文字", true], selected: ["你選取的文字", true],
-      request: ["代理要做動作時寫到哪個檔"], answer: ["動作的結果在哪個檔"], max: ["一次最多讀幾個連結", true], gap: ["每頁間隔幾秒", true], moves: ["每次被點名最多翻頁和點按幾次", true],
+      request: ["代理要做動作時寫到哪個檔"], answer: ["動作的結果在哪個檔"], max: ["一次最多讀幾個連結", true], gap: ["每頁間隔幾秒", true],
     } },
   { id: "relay", label: "給 Hermes 和 OpenClaw 的說明", file: "prompts/relay.md", max: 6000,
     about: "Hermes 和 OpenClaw 住在容器裡，看不到這台電腦的資料夾，由傳話程式把上面兩份內容包在這一段裡交給它們，再幫它們把回答貼回來。只有這兩位會收到。",

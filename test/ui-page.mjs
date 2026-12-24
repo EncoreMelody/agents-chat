@@ -114,8 +114,9 @@ try {
   const press = (words, more = {}) => async (a, i) => { pressed[words + (more.nth ?? "")] = await asks(a, i, { do: "click", text: words, ...more }); };
   await ask(["agy"], "按按看", async (a) => { let i = 0; for (const f of [press("目次"), press("重複"), press("重複", { nth: 2 }), press("框裡的"), press("影子按鈕"), press("設定"), press("底下"), press("確認付款"), press("進入")]) await f(a, ++i); });
   for (const [words, seen] of Object.entries({ 目次: "目次開了", 重複2: "下面的", 框裡的: "框裡按了", 影子按鈕: "影子按了", 設定: "真的點按" })) { assert.match(pressed[words], /^ok, clicked/, words); assert.ok(pressed[words].includes(seen), `${words}: ${pressed[words]}`); }
-  assert.match(pressed["重複"], /^FAILED: 2 places/); assert.match(pressed["底下"], /^FAILED: something lies over/); assert.match(pressed["確認付款"], /^FAILED: this button is for the owner/); assert.match(pressed["進入"], /^FAILED: logging in/);
+  assert.match(pressed["重複"], /^FAILED: 2 places/); assert.match(pressed["底下"], /^FAILED: something lies over/); assert.match(pressed["確認付款"], /^FAILED: the owner decides/); assert.match(pressed["進入"], /^FAILED: the owner decides/);
   assert.equal(await shared.locator("#n").textContent(), "真的點按"); await here.getByText("agy 在齊閱按了「目次」").waitFor();
+  await ask(["agy"], "幫我按確認付款", async (a) => { await press("確認付款", { asked: "按確認付款" })(a, 1); }); assert.match(pressed["確認付款"], /^ok, clicked "確認付款"/, "the owner asked for it");
   await ask(["claude"], "開書，再到第二頁", async (a) => { await press("開書")(a, 1); });
   assert.match(pressed["開書"], /^ok, clicked "開書", it opened page \d+\nnow: 直排書/); await ctx.pages().find((q) => q.url() === `${web}/book`).close(); await front.getByText("按鈕頁").waitFor();
   await ask(["agy"], "到第二頁", async (a) => { await press("到第二頁")(a, 1); }); assert.match(pressed["到第二頁"], /^ok, clicked "到第二頁"\nnow: 第二頁/);

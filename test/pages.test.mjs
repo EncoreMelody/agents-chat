@@ -21,6 +21,8 @@ test("齊閱：哪些網址能開，哪些連結代理不能自己按", () => {
   assert.equal(refuse("http://127.0.0.1:8000/two", "http://127.0.0.1:8000/", NEVER, ports), null);
   for (const [link, from] of [["http://localhost.:80/", web], ["http://[::ffff:127.0.0.1]/", web], ["https://example.com/Logout", web], ["https://example.com/%E7%99%BB%E5%87%BA", web], ["javascript:1", web], [undefined, web],
     ["http://127.0.0.1:18990/", "http://127.0.0.1:8000/"], ["http://localhost:18991/json/list", "http://127.0.0.1:8000/"]]) assert.ok(refuse(link, from, NEVER, ports), `${link} from ${from}`);
+  // the owner asked for it: everything but the chat's own page
+  for (const [link, ok] of [["https://example.com/Logout", true], ["http://192.168.1.1/", true], ["http://127.0.0.1:18990/", false], ["javascript:1", false]]) assert.equal(refuse(link, web, NEVER, ports, true) === null, ok, link);
   assert.ok(isCheck("請稍候...") && isCheck("Just a moment...") && !isCheck("今天的魚"));
   assert.ok(isBlocked("Attention Required! | Cloudflare") && isBlocked("Access denied | a.tw used Cloudflare to restrict access") && !isBlocked("Attention Required: 會員須知") && !isBlocked("Just a moment..."));
 });
@@ -68,7 +70,7 @@ async function start(t, members, sameMs = 150, more = {}) {
   const x = await boot(Object.fromEntries(members.map((m) => [m, agent])), { browser: b, page: { gapSec: 0, pollMs: 50, sameMs, keep: 3, maxPages: 3, ...more } }); t.after(() => x.app.close());
   const p = await page(x.base); t.after(() => p.c.end(true));
   const { room } = await p.cmd({ do: "room.create", title: "看", members }), post_ = post(x, p.token), api = (v) => post_({ room, ...v });
-  const say = async (to, does = []) => { steps = does; answers.length = 0; const n = got.length; await p.cmd({ do: "say", room, to, text: "看一下" }); await until(() => got.length === n + to.length && !Object.keys(x.app.router.busy).length); return got.slice(n); };
+  const say = async (to, does = [], words = "看一下") => { steps = does; answers.length = 0; const n = got.length; await p.cmd({ do: "say", room, to, text: words }); await until(() => got.length === n + to.length && !Object.keys(x.app.router.busy).length); return got.slice(n); };
   const state = (r = room) => p.seen.findLast((s) => s.topic === `chat/rooms/${r}/state`)?.m.page;
   const said = (w) => p.seen.filter((s) => s.m?.body?.includes(w)).length;
   return { b, x, p, room, api, say, state, said, answers };
@@ -176,7 +178,7 @@ test("齊閱：翻頁只有左右鍵，有上限，兩位不會搶著翻，背�
   const { b, api, say, state, answers, said } = await start(t, ["agy", "opencode"], 150, { maxMoves: 2, moveMs: 3000 });
   await api({ do: "open", url: "https://a.example/" }); await api({ do: "open", url: "https://b.example/" }); await until(() => state()?.at === 2);
   const [text] = await say(["agy"], [{ do: "turn", to: "left" }, { do: "turn", to: "right" }, { do: "turn", to: "left" }]);
-  assert.match(text, /"do":"turn"[\s\S]*2 times per message/); assert.match(answers[0], /^ok, pressed the left arrow key\nnow: 頁2/); assert.match(answers[1], /nothing changed/); assert.match(answers[2], /^FAILED: that was 2 times/);
+  assert.match(text, /"do":"turn"[\s\S]*as often as/); assert.doesNotMatch(text, /Quote short|Do not (copy|fetch)/); assert.match(answers[0], /^ok, pressed the left arrow key\nnow: 頁2/); assert.match(answers[1], /nothing changed/); assert.match(answers[2], /^FAILED: that was 2 times/);
   assert.deepEqual(b.turned, ["left", "right"]); assert.equal(said("在齊閱翻頁"), 1, "the room hears of it once");
   await say(["opencode"], [{ do: "turn", to: "left" }]); assert.match(answers[0], /^FAILED: agy is working/);
   await sleep(3000); await say(["opencode"], [{ do: "turn", to: "left" }, { do: "turn", to: "left", page: 1 }, { do: "turn", to: "Enter" }]);
@@ -189,12 +191,18 @@ test("齊閱：代理能按按鈕，房間看得到；付款、登入、被蓋�
   b.buttons = { 目次: {}, 下一章: { href: "https://a.example/2" }, 確認付款: {}, "Sign out": {}, 會員: { login: true }, 蓋住: { covered: true }, 關著: { off: true }, 路由器: { href: "http://192.168.1.1/" }, 看: { many: 3 }, 另開: {}, 溜走: {}, 問: {} };
   const all = async (...texts) => { await say(["agy"], texts.map((x) => (typeof x === "string" ? { do: "click", text: x } : x))); return [...answers]; };
   const no = await all("確認付款", "Sign out", "會員", "蓋住", "關著", "路由器", "看", "沒有這個", { do: "click" }, { do: "click", text: "看", nth: 0 });
-  for (const [i, why] of [/for the owner \(付款\)/, /for the owner \(sign out\)/, /logging in/, /lies over it/, /switched off/, /內部網路/, /3 places/, /nothing that can be clicked/, /needs "text"/, /"nth" is/].entries()) assert.match(no[i], new RegExp(`^FAILED: .*${why.source}`));
+  for (const [i, why] of [/owner decides .*\(付款\)/, /owner decides .*\(sign out\)/, /owner decides .*\(log in\)/, /lies over it/, /switched off/, /內部網路/, /3 places/, /nothing that can be clicked/, /needs "text"/, /"nth" is/].entries()) assert.match(no[i], new RegExp(`^FAILED: .*${why.source}`));
   assert.equal(b.clicked.length, 0); assert.equal(said("在齊閱按了"), 0);
   b.onClick = (x) => { x.title = "目次開了"; }; const [ok] = await all("目次"); assert.match(ok, /^ok, clicked "目次"\S* ?.*\nnow: 目次開了/); assert.equal(said("agy 在齊閱按了「目次」"), 1);
   // it opens one more page: the answer is about that one
   b.onClick = () => { b.tabs.push({ target: "new", url: "https://b.example/", title: "新的" }); }; const [more] = await all("另開"); assert.match(more, /^ok, clicked "另開", it opened page 2\nnow: 新的/); await api({ do: "remove", no: 2 }); await until(() => state().at === 1);
   // somewhere it must not be: back again
   b.onClick = (x) => { x.url = "http://192.168.1.1/admin"; }; const [away] = await all("溜走"); assert.match(away, /^FAILED: .*內部網路/); assert.equal(b.top.url, "https://a.example/");
-  b.onClick = null; b.dialog = true; const [asks] = await all("問"); assert.match(asks, /^ok, clicked "問", but the page does not answer.*dialog/); b.dialog = false;
+  b.onClick = null; b.clicked.length = 0;
+  // what the owner's own message asks for is done; words that are not in it do not count
+  const asks_ = (text, asked) => ({ do: "click", text, asked }), want = "@agy 幫我  按確認付款，再登入會員";
+  await say(["agy"], [asks_("確認付款", "幫我 按確認付款"), asks_("會員", "登入會員"), asks_("Sign out", "請登出"), asks_("Sign out", "@agy"), asks_("Sign out", 1), { do: "click", text: "Sign out" }], want);
+  assert.match(answers[0], /^ok, clicked "確認付款"/); assert.match(answers[1], /^ok, clicked "會員"/); for (const a of answers.slice(2, 5)) assert.match(a, /^FAILED: "asked" must be words/); assert.match(answers[5], /^FAILED: the owner decides/);
+  assert.equal(b.clicked.length, 2); await say(["agy"], [asks_("確認付款", "按確認付款")]); assert.match(answers[0], /^FAILED: "asked"/, "an earlier message does not count for this one");
+  b.dialog = true; const [asks] = await all("問"); assert.match(asks, /^ok, clicked "問", but the page does not answer.*dialog/); b.dialog = false;
 });

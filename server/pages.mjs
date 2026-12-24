@@ -22,15 +22,17 @@ export function webAddress(v, own = "") {
   if (own && u.href.startsWith(own)) throw new Error("這是群聊自己的網頁");
   return u.href;
 }
-/** May an agent follow this link by itself? The words are in PAGE.never of config.mjs. */
-export function refuse(link, from, never, ports = []) {
+const ASK = '主人的訊息有叫你做的話，加上 "asked"：照抄那幾個字；沒有就先在群裡問';
+/** May an agent follow this link? asked: the owner's own message wants it. The words are in PAGE.never of config.mjs. */
+export function refuse(link, from, never, ports = [], asked = false) {
   if (!link) return "這一頁沒有這個編號的連結";
   if (!/^https?:/i.test(link)) return "只能開 http 或 https 的連結";
   if (isHome(link) && ports.includes(Number(new URL(link).port))) return "這是群聊自己的網頁，沒有開"; // also from another page of this PC
-  if (isHome(link) && !isHome(from)) return "這個連結指向這台電腦或內部網路，沒有開";
+  if (asked) return null;
+  if (isHome(link) && !isHome(from)) return `這個連結指向這台電腦或內部網路，沒有開。${ASK}`;
   let words; try { words = decodeURIComponent(link).toLowerCase(); } catch { words = link.toLowerCase(); }
   const bad = never.find((w) => words.includes(w));
-  return bad ? `這個連結看起來會改變東西（${bad}），沒有開。請主人自己按` : null;
+  return bad ? `這個連結看起來會改變東西（${bad}），沒有開。${ASK}` : null;
 }
 
 const bare = (u) => u.split("#")[0];
@@ -69,7 +71,7 @@ export class Pages {
     this.line = done.catch(() => {});
     return done;
   }
-  no(link, from) { return refuse(link, from, this.settings.never, [this.settings.port, Number(new URL(this.own() || "http://x:0").port)]); }
+  no(link, from, asked) { return refuse(link, from, this.settings.never, [this.settings.port, Number(new URL(this.own() || "http://x:0").port)], asked); }
   async start(room, url) {
     const front = await this.now(room);
     let r = this.rooms[room], p;
@@ -230,6 +232,8 @@ ${list || "(none)"}
     if (c.page !== undefined && !Number.isInteger(c.page)) throw new Error('"page" is the number of a page');
     const p = this.page(room, c.page ?? look.no);
     if (["open", "collect"].includes(c.do) && p.no !== look.no) throw new Error(`link numbers belong to the page you saw last (${look.no}); look at page ${p.no} first`);
+    if (c.asked !== undefined && !(typeof c.asked === "string" && who.asked(c.asked))) throw new Error('"asked" must be words from the owner\'s own message, copied exactly; these are not there');
+    const asked = c.asked !== undefined; // the owner wants just this, also when it pays, deletes or logs in
     const here = (q = p) => `now: ${q.title}\naddress: ${q.url}\npage: ${q.no}`;
     const fresh = async (head, q = p) => {
       const l = await this.look(room, q.no, true);
@@ -250,7 +254,7 @@ ${list || "(none)"}
     };
     const move = () => {
       const n = who.moves();
-      if (n > this.settings.maxMoves) throw new Error(`that was ${this.settings.maxMoves} times for this message, the owner decides whether to go on`);
+      if (this.settings.maxMoves && n > this.settings.maxMoves) throw new Error(`that was ${this.settings.maxMoves} times for this message, the owner decides whether to go on`);
       p.mover = { name: who.name, at: Date.now() };
     };
     if (c.do === "click") {
@@ -261,9 +265,8 @@ ${list || "(none)"}
       if (!b.count) throw new Error("nothing that can be clicked carries these words. Take them from the text file; what is only drawn in a picture cannot be clicked");
       if (!b.names) throw new Error(`${b.count} places carry these words; add "nth": 1 to ${b.count}, counted from the top`);
       const words = [...b.names, c.text].join(" ").toLowerCase(), bad = [...this.settings.never, ...this.settings.neverClick].find((w) => words.includes(w));
-      if (bad) throw new Error(`this button is for the owner (${bad}). Say what to press and why`);
-      if (b.login) throw new Error("logging in is for the owner");
-      const no = b.href && this.no(b.href, p.url);
+      if (!asked && (bad || b.login)) throw new Error(`the owner decides about this button (${bad ?? "log in"}). If their message asks for it, add "asked": the words that say so, copied exactly; otherwise ask them in the chat`);
+      const no = b.href && this.no(b.href, p.url, asked);
       if (no) throw new Error(no);
       if (b.off) throw new Error("this button is switched off at the moment");
       if (b.covered) throw new Error("something lies over it, perhaps a notice that has to be closed first. Look at the picture");
@@ -276,7 +279,7 @@ ${list || "(none)"}
       await this.chrome.loaded(p.target);
       const q = await this.now(room);
       if (!q) throw new Error("the page closed after the click");
-      const wrong = q.url !== from && this.no(q.url, from); // it led to somewhere else
+      const wrong = q.url !== from && this.no(q.url, from, asked); // it led to somewhere else
       if (wrong) { if (q === p) await this.chrome.go(p.target, from); else await this.remove(room, q.no); throw new Error(wrong); }
       const same = q === p && q.url === from && before && before.equals(await this.chrome.shot(p.target).catch(() => before));
       return fresh(`ok, clicked "${name}"${q === p ? "" : `, it opened page ${q.no}`}${same ? ", but nothing changed on the screen" : ""}`, q);
@@ -295,11 +298,11 @@ ${list || "(none)"}
       return answer(`ok, marked in your colour, the owner sees it\n${here()}`);
     }
     if (c.do === "open") {
-      const link = look.links[c.link - 1], no = this.no(link, look.url);
+      const link = look.links[c.link - 1], no = this.no(link, look.url, asked);
       if (no) throw new Error(no);
       await this.chrome.go(p.target, link);
       const at = await this.chrome.loaded(p.target);
-      const wrong = at && this.no(at.url, look.url); // it was sent on to somewhere else
+      const wrong = at && this.no(at.url, look.url, asked); // it was sent on to somewhere else
       if (wrong) { await this.chrome.go(p.target, look.url); throw new Error(wrong); }
       const l = await fresh("ok");
       this.say(room, `${who.label} 把齊閱${this.rooms[room]?.pages.length > 1 ? `第 ${p.no} 頁` : ""}翻到：${l.title || l.url}`);
@@ -316,7 +319,7 @@ ${list || "(none)"}
         this.say(room, `${who.label} 在背景讀 ${wants.length} 個連結（每頁間隔 ${this.settings.gapSec} 秒），你的視窗不會動`);
         let blocked = false;
         for (const [i, n] of wants.entries()) {
-          const link = look.links[n - 1], no = this.no(link, look.url);
+          const link = look.links[n - 1], no = this.no(link, look.url, asked);
           if (!open()) { lines.push("(stopped: the owner closed the page)"); break; }
           if (blocked) { lines.push("(stopped: the web site blocks us. Do not try it again, tell the owner)"); break; }
           if (no) { lines.push(`${n}. FAILED: ${no}`); continue; }
@@ -327,7 +330,7 @@ ${list || "(none)"}
             const page = await this.chrome.aside(link, this.settings.maxKB * 1024, (t) => {
               if (isBlocked(t.title)) { blocked = true; throw new Error("the firewall of the web site blocked this"); }
               if (isCheck(t.title)) throw new Error("the web site wants a human here, ask the owner to open it");
-              const wrong = this.no(t.url, look.url);
+              const wrong = this.no(t.url, look.url, asked);
               if (wrong) throw new Error(wrong);
             });
             const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 17);
@@ -338,7 +341,7 @@ ${list || "(none)"}
       } finally { this.collecting = false; }
       return look;
     }
-    throw new Error('"do" must be look, scroll, mark, open or collect');
+    throw new Error('"do" must be look, scroll, turn, click, mark, open or collect');
   }
 }
 
