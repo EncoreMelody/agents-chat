@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { boot, page, sleep, until } from "./fake.mjs";
 import { isHome, refuse, webAddress } from "../server/pages.mjs";
-import { isCheck } from "../server/chrome.mjs";
+import { Chrome, isCheck } from "../server/chrome.mjs";
 import { NEVER } from "./fake.mjs";
 
 test("齊閱：哪些網址能開，哪些連結代理不能自己按", () => {
@@ -31,9 +31,9 @@ class FakeBrowser {
   of(t) { const x = this.tabs.find((y) => y.target === t); if (!x) throw new Error("No target with given id found"); return x; }
   get top() { return this.tabs.at(-1); }
   async connect() { return true; }
-  async open(url, beside) { await sleep(20); if (!beside) this.windows++; const x = { target: `t${++this.opened}`, url, title: `頁${this.opened}` }; this.tabs.push(x); return x.target; }
+  async open(url, beside) { this.opening = true; await sleep(url.includes("//g.") ? 300 : 20); this.opening = false; if (!beside) this.windows++; const x = { target: `t${++this.opened}`, url, title: `頁${this.opened}` }; this.tabs.push(x); return x.target; }
   async go(t, url) { this.of(t).url = this.sendsTo[url] ?? url; }
-  async dock() { return null; } async undock() {} stop() {}
+  async isTest() { return Boolean(this.test); } async dock() { return null; } async undock() {} stop() {}
   async show(t) { const x = this.of(t); this.tabs = [...this.tabs.filter((y) => y !== x), x]; }
   async close(t) { const x = this.of(t); this.tabs = this.tabs.filter((y) => y !== x); }
   async loaded(t) { return this.of(t); }
@@ -89,7 +89,7 @@ test("齊閱：轉址到內網的不留，關掉就停，真人驗證時不讀",
 
   // only the newest are kept, texts and pictures counted apart
   for (let i = 0; i < 4; i++) { await say(["agy"]); await sleep(170); }
-  const kept = readdirSync(join(x.dir, "ws", "pages", room)); assert.equal(kept.filter((f) => f.endsWith(".jpg")).length, 3); assert.equal(kept.filter((f) => /^\d{17}.*\.md$/.test(f)).length, 3);
+  const kept = readdirSync(join(x.dir, "ws", "pages", room)); assert.equal(kept.filter((f) => f.endsWith(".jpg")).length, 3); assert.equal(kept.filter((f) => /-page\d+\.md$/.test(f)).length, 3); assert.equal(kept.filter((f) => /-link\d+\.md$/.test(f)).length, 1, "what was collected does not push them out");
 
   b.top.title = "Just a moment..."; await until(() => state().pages[0].title.startsWith("Just")); b.reads = []; await sleep(170);
   assert.match((await say(["agy"]))[0], /真人/); assert.equal(b.reads.length, 0); b.top.title = "魚塭"; await sleep(170);
@@ -99,12 +99,16 @@ test("齊閱：轉址到內網的不留，關掉就停，真人驗證時不讀",
   assert.match(answers[0], /DONE/); assert.ok(b.asides.length <= 1, "it stops when the owner closes the page");
   await until(() => state() === null); assert.ok(!(await say(["agy"]))[0].includes("齊閱"));
 
+  // a browser for tests never gets past that: say what to do about it
+  b.test = true; const loaded = b.loaded; b.loaded = async (x) => Object.assign(b.of(x), { title: "Just a moment..." });
+  await api({ do: "open", url: "https://a.example/" }); await until(() => said("換成正式版 Chrome")); await api({ do: "close" }); b.test = false; b.loaded = loaded;
+
   // closed by hand: the room hears of it once
   await api({ do: "open", url: "https://a.example/" }); b.tabs = [];
   await until(() => said("齊閱的視窗關掉了")); await sleep(200); assert.equal(said("齊閱的視窗關掉了"), 1);
 });
 
-test("齊閱：一個房間好幾頁，編號不變，可以移除，免費模型逐頁勾選", async (t) => {
+test("齊閱：一個房間好幾頁，編號不變，可以移除，免費模型一樣看得到", async (t) => {
   const { b, p, room, api, say, state, answers } = await start(t, ["agy", "cline"]);
   const nos = (r) => state(r)?.pages.map((x) => x.no).join();
   await api({ do: "open", url: "https://a.example/" }); await api({ do: "open", url: "https://b.example/" }); await api({ do: "open", url: "https://c.example/" });
@@ -119,14 +123,11 @@ test("齊閱：一個房間好幾頁，編號不變，可以移除，免費模�
   assert.match(answers[2], /page: 1\n/); assert.match(answers[3], /^FAILED: .*第 9 頁/); assert.match(answers[4], /^FAILED: .*look at page 3 first/);
   await until(() => state().pages.every((x) => x.given.agy)); assert.equal(b.top.target, "t2", "the owner stays where they were");
 
-  // free models: page by page, and not on the next web site
-  await api({ do: "free", no: 1, free: true });
-  let [none] = await say(["cline"]); assert.ok(!/b\.example|頁2/.test(none), "page 2 is in front and was not shared");
+  // a free model gets the same as everybody (the owner's decision); a new address was not given to anybody yet
   await api({ do: "show", no: 1 }); await until(() => state().at === 1);
-  const [some] = await say(["cline"], [{ do: "look", page: 2 }, { do: "mark", text: "x", page: 2 }]);
-  assert.match(some, /address: https:\/\/a\.example\//); assert.ok(!/b\.example|頁2/.test(some)); assert.match(some, /2\. \(not shared/);
-  for (const a of answers) assert.match(a, /^FAILED: .*free models/);
-  b.of("t1").url = "https://mail.example/"; await until(() => state().pages[0].url.includes("mail")); assert.equal(state().pages[0].free, false); assert.deepEqual(state().pages[0].given, {});
+  const [same] = await say(["cline"], [{ do: "look", page: 2 }]);
+  assert.match(same, /address: https:\/\/a\.example\//); assert.match(same, /2\. 頁2 \| https:\/\/b\.example\//); assert.match(answers[0], /^ok\nnow: 頁2/);
+  b.of("t1").url = "https://mail.example/"; await until(() => state().pages[0].url.includes("mail")); assert.deepEqual(state().pages[0].given, {});
 
   // removing: the number is not used again; a tab the owner opens there joins the list
   await api({ do: "remove", no: 2 }); await until(() => nos() === "1,3"); assert.ok(!b.tabs.some((x) => x.target === "t2"));
@@ -136,10 +137,26 @@ test("齊閱：一個房間好幾頁，編號不變，可以移除，免費模�
   // removed while the browser is still being asked: it does not come back
   b.slow = 80; await sleep(60); await api({ do: "remove", no: 4 }); await sleep(250); assert.equal(nos(), "1,3"); b.slow = 0;
 
+  // ended while one more is being opened: nothing stays behind
+  const more = api({ do: "open", url: "https://g.example/" }); await until(() => b.opening); await api({ do: "close" }); await more; assert.equal(b.tabs.length, 0);
+  await api({ do: "open", url: "https://a.example/" }); await api({ do: "open", url: "https://c.example/" }); await until(() => nos() === "1,2");
+
   // another room has a window of its own and does not get these
   const { room: other } = await p.cmd({ do: "room.create", title: "別間", members: ["agy"] });
   await api({ do: "open", room: other, url: "https://f.example/" }); await until(() => nos(other) === "1"); await sleep(150);
-  assert.equal(b.windows, 2); assert.equal(nos(), "1,3"); assert.equal(nos(other), "1");
-  await api({ do: "remove", no: 1 }); await api({ do: "remove", no: 3 }); await until(() => state() === null); assert.equal(b.tabs.length, 1, "the last one ends it, the other room keeps its page");
+  assert.equal(b.windows, 3); assert.equal(nos(), "1,2"); assert.equal(nos(other), "1");
+  await api({ do: "remove", no: 1 }); await api({ do: "remove", no: 2 }); await until(() => state() === null); assert.equal(b.tabs.length, 1, "the last one ends it, the other room keeps its page");
   await api({ do: "close", room: other });
+});
+
+test("齊閱：背景讀的分頁，還在開的時候也不會被列進清單", async () => {
+  const c = new Chrome({ port: 1, launch() {}, base: () => "http://chat/" }), tabs = [{ type: "page", targetId: "t1", url: "https://a.example/", title: "a" }];
+  c.connect = async () => true;
+  let created; // the browser lists a new tab before it answers that it made it
+  c.call = async (m) => m === "Target.getTargets" ? { targetInfos: [...tabs] } : m === "Browser.getWindowForTarget" ? { windowId: 1 }
+    : m === "Target.createTarget" ? (tabs.push({ type: "page", targetId: "bg", url: "https://b.example/", title: "b" }), new Promise((ok) => { created = () => ok({ targetId: "bg" }); })) : {};
+  c.loaded = async () => { assert.deepEqual((await c.group(["t1"])).map((p) => p.target), ["t1"]); return {}; }; c.read = async () => "text";
+  const reading = c.aside("https://b.example/", 100);
+  assert.deepEqual((await c.group(["t1"])).map((p) => p.target), ["t1"]);
+  created(); assert.equal(await reading, "text"); assert.equal(c.making, 0); assert.equal(c.behind.size, 0);
 });

@@ -266,19 +266,17 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
   async function pageText(wake, wakeId) {
     const { agent, room } = wake;
     if (!pages.has(room)) return "";
-    const free = Boolean(MEMBERS[agent].free);
     let look, t;
     try { look = await Promise.race([pages.look(room), new Promise((_, bad) => { t = setTimeout(() => bad(new Error("這一頁太久沒有反應")), 20000); })]); } catch (e) {
       log(`${agent}: the page was not read: ${e.message}`);
       return noPage(`it could not be read just now (${e.message}). Tell the owner if a message is about it.`);
     } finally { clearTimeout(t); }
-    if (free && !pages.state(room)?.pages.find((p) => p.no === look.no)?.free) return noPage("you run on a free model, so nothing of it was given to you. Is a message about that page? Then say so: the owner can press 「免費模型也能看」 above the chat and ask again.");
     if (router.busy[agent]) router.busy[agent].look = look;
     pages.given(room, look.no, agent);
     const inBox = models.cli(agent)?.named; // lives in a container: it gets the text, but cannot ask for more
     const got = [look.file, !inBox && look.picture].filter(Boolean).map((f) => files.describe(f));
     const list = ["Files with this message (the page as text, and a picture of the owner's screen):", ...got.map((f) => `- ${f.path} (${f.kind}, ${Math.max(1, Math.round(f.size / 1024))} KB)`)].join("\n");
-    const all = prompts.fill("page", { no: look.no, others: fenced(pages.others(room, look.no, free)) || "(none)", title: look.title.replace(/\s+/g, " ").slice(0, 200), url: look.url.slice(0, 1000), where: look.where == null ? "the whole page fits on the screen" : `${look.where}%`, files: list,
+    const all = prompts.fill("page", { no: look.no, others: fenced(pages.others(room, look.no)) || "(none)", title: look.title.replace(/\s+/g, " ").slice(0, 200), url: look.url.slice(0, 1000), where: look.where == null ? "the whole page fits on the screen" : `${look.where}%`, files: list,
       view: fenced(look.view), selected: fenced(look.selected) || "(nothing)", request: slash(join(WORKSPACE, "outbox", agent, `${wakeId}-page-1.json`)), answer: slash(join(WORKSPACE, "pages", room, `${wakeId}-1.md`)), max: PAGE.maxCollect, gap: PAGE.gapSec });
     return `\n\n${inBox ? `${all.split("\n### ")[0].trimEnd()}\n- You cannot do anything on the page from where you are, nor read the other pages: the owner can bring another one to the front and ask again.` : all}`;
   }
@@ -304,7 +302,7 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
         if (!c) continue;
         if (!b.look) { answer("FAILED: no page was given to you with this message", true); continue; }
         b.steps = (b.steps ?? Promise.resolve()).then( // one after the other, also when it writes several at once
-          () => pages.act(b.room, b.look, c, { name: agent, label: MEMBERS[agent]?.label ?? agent, color: MEMBERS[agent]?.color ?? "#888", free: Boolean(MEMBERS[agent]?.free) }, answer))
+          () => pages.act(b.room, b.look, c, { name: agent, label: MEMBERS[agent]?.label ?? agent, color: MEMBERS[agent]?.color ?? "#888" }, answer))
           .then((look) => { if (look) b.look = look; }, (e) => { log(`${agent}: ${c.do} on the page: ${e.message}`); answer(`FAILED: ${e.message}`, true); });
       }
     }
@@ -825,7 +823,6 @@ export async function createApp({ config, herdr, log = () => {}, tickMs = 500 })
     const room = router.room(text(c.room, "房間")).id;
     if (c.do === "open") await pages.open(room, c.url);
     else if (c.do === "show") await pages.show(room, c.no);
-    else if (c.do === "free") pages.setFree(room, c.no, c.free);
     else if (c.do === "remove") await pages.remove(room, c.no);
     else if (c.do === "close") await pages.close(room);
     else throw new Error("不認得的指令");

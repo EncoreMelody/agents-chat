@@ -36,7 +36,7 @@ export function refuse(link, from, never, ports = []) {
 const bare = (u) => u.split("#")[0];
 
 // A room has one window beside the chat, and every page is a tab in it:
-//   rooms[room] = { next, at, dock, pages: [{ no, target, url, title, free, given: { agent: time } }] }
+//   rooms[room] = { next, at, dock, pages: [{ no, target, url, title, given: { agent: time } }] }
 // no: the number the owner and the agents call it by. It stays, also when others are removed.  at: the one in front.
 export class Pages {
   /** say(room, text): a line in the room.  changed(): the state of a room is different now. */
@@ -45,7 +45,7 @@ export class Pages {
     Object.assign(this, { dir, chrome, settings, own, say, changed, log, rooms, looks: new Map(), polling: false, nextPoll: 0, collecting: false, line: Promise.resolve() });
   }
   has(room) { return Object.hasOwn(this.rooms, room); }
-  state(room) { const r = this.rooms[room]; return r ? { at: r.at, pages: r.pages.map(({ no, url, title, free, given }) => ({ no, url, title, free, given })) } : null; }
+  state(room) { const r = this.rooms[room]; return r ? { at: r.at, pages: r.pages.map(({ no, url, title, given }) => ({ no, url, title, given })) } : null; }
   saved() { return this.rooms; }
   /** Page number no, or the one in front. */
   page(room, no = undefined) {
@@ -57,7 +57,7 @@ export class Pages {
   add(r, target, url, title = "") {
     const known = r.pages.find((x) => x.target === target);
     if (known) return known;
-    const p = { no: r.next++, target, url, title, free: false, given: {} };
+    const p = { no: r.next++, target, url, title, given: {} };
     r.pages.push(p);
     return p;
   }
@@ -77,7 +77,9 @@ export class Pages {
       p = r.pages.find((x) => bare(x.url) === bare(url));
       if (p) { await this.chrome.show(p.target); await this.now(room); return; } // it is here already
       if (r.pages.length >= this.settings.maxPages) throw new Error(`齊閱最多 ${this.settings.maxPages} 頁，先移除幾頁再加`);
-      p = this.add(r, await this.chrome.open(url, front.target), url);
+      const target = await this.chrome.open(url, front.target);
+      if (this.rooms[room] !== r) { await this.shut({ target }); return; } // the owner ended it in this moment
+      p = this.add(r, target, url);
     } else {
       const target = await this.chrome.open(url);
       r = this.rooms[room] = { next: 1, at: 1, dock: r?.dock ?? null, pages: [] };
@@ -90,7 +92,8 @@ export class Pages {
     await this.now(room);
     if (!r.pages.includes(p)) return; // closed again in the meantime
     const which = r.pages.length > 1 ? `主人在齊閱加了第 ${p.no} 頁` : "主人開了齊閱";
-    this.say(room, isCheck(p.title) ? `${which}：${url}\n網站要先確認你是真人。請在網頁視窗完成驗證，之後再 @ 代理` : `${which}：${p.title || url}\n${p.url}`);
+    const check = isCheck(p.title) && (await this.chrome.isTest() ? "網站要確認你是真人，但這個視窗是測試用的瀏覽器，驗證會一直轉圈。請點桌面的「啟動群聊」換成正式版 Chrome，再把網址拖進來一次" : "網站要先確認你是真人。請在網頁視窗完成驗證，之後再 @ 代理");
+    this.say(room, check ? `${which}：${url}\n${check}` : `${which}：${p.title || url}\n${p.url}`);
   }
   /** The chat and the window next to each other. Remembers where the chat was before. */
   async beside(r, target) {
@@ -104,7 +107,6 @@ export class Pages {
     await this.chrome.show(p.target);
     await this.now(room);
   }
-  setFree(room, no, free) { this.page(room, no).free = Boolean(free); this.changed(); }
   async remove(room, no) {
     const p = this.page(room, no), r = this.rooms[room];
     if (r.pages.length === 1) return this.close(room);
@@ -139,7 +141,6 @@ export class Pages {
       if (asked.some((p) => p.target === t.target) && !r.pages.some((p) => p.target === t.target)) continue; // removed just now
       const p = this.add(r, t.target, t.url, t.title);
       if (bare(p.url) !== bare(t.url)) p.given = {};
-      if (host(p.url) !== host(t.url)) p.free = false; // another web site: the owner decides again
       p.url = t.url; p.title = t.title;
       if (t.front) r.at = p.no;
     }
@@ -172,7 +173,7 @@ export class Pages {
     const path = join(dir, name);
     writeFileSync(path, data);
     const all = readdirSync(dir).sort(); // our own names, oldest first
-    const old = [/^\d{17}[\w-]*\.md$/, /^\d{17}\.jpg$/, /^w-[a-z0-9-]+\.md$/].flatMap((mine) => all.filter((f) => mine.test(f)).slice(0, -this.settings.keep));
+    const old = [/^\d{17}-page\d+\.md$/, /^\d{17}-link\d+\.md$/, /^\d{17}\.jpg$/, /^w-[a-z0-9-]+\.md$/].flatMap((mine) => all.filter((f) => mine.test(f)).slice(0, -this.settings.keep));
     for (const f of old) try { unlinkSync(join(dir, f)); } catch { /* somebody reads it */ }
     return slash(path);
   }
@@ -208,23 +209,21 @@ ${list || "(none)"}
     return { ...page, no: p.no, file: this.write(room, `${stamp}-page${p.no}.md`, this.file(page)), picture };
   }
   given(room, no, name) { const p = this.rooms[room]?.pages.find((x) => x.no === no); if (p) { p.given[name] = Date.now(); this.changed(); } }
-  /** The other pages, for an agent. A free model only hears that there are some. */
-  others(room, no, free) {
+  /** The other pages, for an agent. */
+  others(room, no) {
     const all = (this.rooms[room]?.pages ?? []).filter((p) => p.no !== no);
-    return all.map((p) => (free && !p.free ? `${p.no}. (not shared with free models)` : `${p.no}. ${p.title.replace(/\s+/g, " ").slice(0, 160)} | ${p.url.slice(0, 300)}`)).join("\n");
+    return all.map((p) => `${p.no}. ${p.title.replace(/\s+/g, " ").slice(0, 160)} | ${p.url.slice(0, 300)}`).join("\n");
   }
 
   // ---- what an agent may do. look: what it saw last, that is where the link numbers come from ----
   async act(room, look, c, who, answer) {
     if (!await this.now(room)) throw new Error("齊閱的視窗已經關掉了");
-    const mine = (no) => { const p = this.page(room, no); if (who.free && !p.free) throw new Error("this page is not shared with free models; the owner can tick 「免費模型也能看」 for it"); return p; };
     if (c.page !== undefined && !Number.isInteger(c.page)) throw new Error('"page" is the number of a page');
-    const p = mine(c.page ?? look.no);
+    const p = this.page(room, c.page ?? look.no);
     if (["open", "collect"].includes(c.do) && p.no !== look.no) throw new Error(`link numbers belong to the page you saw last (${look.no}); look at page ${p.no} first`);
     const here = () => `now: ${p.title}\naddress: ${p.url}\npage: ${p.no}`;
     const fresh = async (head) => {
       const l = await this.look(room, p.no, true);
-      mine(p.no); // it may be on another web site now
       this.given(room, p.no, who.name);
       answer(`${head}\n${here()}\ntext: ${l.file}\npicture: ${l.picture ?? (this.rooms[room]?.at === p.no ? "(none)" : "(none, this page is behind another one)")}${l.where == null ? "" : `\nposition: ${l.where}%`}\n\non the screen: ${l.view}`);
       return l;

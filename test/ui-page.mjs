@@ -63,7 +63,7 @@ try {
   await here.getByText("主人開了齊閱：魚塭日報").waitFor();
   const shared = await until(() => ctx.pages().find((q) => q.url() === `${web}/`));
 
-  // two agents woken by one message see the same page, with what the owner selected; the free one gets nothing
+  // two agents woken by one message see the same page, with what the owner selected
   await shared.evaluate(() => getSelection().selectAllChildren(document.querySelector("b")));
   const [one, two] = await ask(["agy", "claude"], "這段是什麼意思？");
   const [, md] = /^- (\S+\.md) \(md/m.exec(one), [, jpg] = /^- (\S+\.jpg) \(image/m.exec(one), text = readFileSync(md, "utf8");
@@ -72,8 +72,7 @@ try {
   for (const w of ["# 今天的魚", "水溫是二十五度，", "| 虱目魚 | 1,200 |", "- 先餵魚", "看第二頁⟦1⟧", "  b = 2", "［欄位：帳號］", "框裡的字", "影子裡的字", "［按鈕：閱讀］", "最下面的一句話"]) assert.ok(text.includes(w), `missing: ${w}\n${text}`);
   for (const w of ["看不見的字", "hunter2", "boss"]) assert.ok(!text.includes(w), `should not be there: ${w}`);
   await bar.getByText(/已給 (agy|Claude) .*、(agy|Claude) /).waitFor(); await page.screenshot({ path: join(shots, "41-bar.png") });
-  const [free] = await ask(["cline"], "你看得到嗎？"); assert.ok(!free.includes(web) && /free model/.test(free));
-  await bar.getByLabel("免費模型也能看").click(); await until(() => bar.getByLabel("免費模型也能看").isChecked()); const [now] = await ask(["cline"], "現在呢？"); assert.ok(now.includes(`address: ${web}/`));
+  const [free] = await ask(["cline"], "你看得到嗎？"); assert.ok(free.includes(`address: ${web}/`));
 
   // what an agent may do
   const out = [];
@@ -108,7 +107,7 @@ try {
   // the owner closes the window by hand
   await here.getByRole("button", { name: "齊閱", exact: true }).click().catch(() => {}); await fetch(`${x.base}/api/page`, { method: "POST", headers: { "x-chat-token": p.token }, body: JSON.stringify({ do: "open", room, url: `${web}/two` }) });
   await until(() => ctx.pages().find((q) => q.url() === `${web}/two`)).then((q) => q.close()); await here.getByText("齊閱的視窗關掉了").waitFor();
-  assert.deepEqual(errors.filter((e) => !/status of 400/.test(e)), []); console.log("ok: drop, read, select, free, mark, scroll, open, collect, reader, list, remove, end");
+  assert.deepEqual(errors.filter((e) => !/status of 400/.test(e)), []); console.log("ok: drop, read, select, mark, scroll, open, collect, reader, list, remove, end");
 } catch (e) { console.log("bridge:", x?.logs.slice(-6)); throw e; } finally {
   p?.c.end(true); await browser?.close().catch(() => {}); await x?.app.close(); site.close(); chrome.stop();
   proc.kill(); await sleep(800); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { console.log("left behind:", profile); }

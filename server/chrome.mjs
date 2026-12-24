@@ -12,7 +12,7 @@ const GONE = /No target with given id|No session with given id|Target closed|tar
 export class Chrome {
   /** launch(): starts the browser when it is not running.  base(): the address of the chat page.  share: how much of the screen the chat keeps. */
   constructor({ port, launch, base, share = 0.42, timeoutMs = 12000 }) {
-    Object.assign(this, { port, launch, base, share, timeoutMs, ws: null, n: 0, waits: new Map(), windows: new Map(), opener: new Map(), behind: new Set() });
+    Object.assign(this, { port, launch, base, share, timeoutMs, ws: null, n: 0, waits: new Map(), windows: new Map(), opener: new Map(), behind: new Set(), making: 0 });
   }
 
   // ---- the connection ----
@@ -118,6 +118,7 @@ export class Chrome {
       const name = `${t.url} ${t.title}`;
       if (name !== last) { last = name; since = Date.now(); }
       if (Date.now() - since > 1500 && t.title && t.url !== "about:blank" && !isCheck(t.title)) return t;
+      if (isCheck(t.title) && Date.now() - since > 3000 && await this.isTest()) return t; // it will not get any further
     }
     return (await this.tabs()).find((x) => x.targetId === target) ?? null;
   }
@@ -125,7 +126,7 @@ export class Chrome {
    *  same window. not: pages of other rooms. The one the owner used last has front: true. */
   async group(targets, not = new Set()) {
     if (!await this.connect()) return [];
-    const tabs = (await this.tabs()).filter((t) => !t.url.startsWith(this.base()) && !not.has(t.targetId) && !this.behind.has(t.targetId) && (targets.includes(t.targetId) || /^https?:/.test(t.url)));
+    const tabs = (await this.tabs()).filter((t) => !t.url.startsWith(this.base()) && !not.has(t.targetId) && !this.behind.has(t.targetId) && (targets.includes(t.targetId) || (!this.making && /^https?:/.test(t.url)))); // making: a new one may be ours, look again next time
     if (!tabs.length) return [];
     await Promise.all(tabs.map(async (t) => {
       if (t.openerId) this.opener.set(t.targetId, t.openerId);
@@ -149,10 +150,13 @@ export class Chrome {
   async mark(target, text, color, name) { return this.run(target, findText, text, color, name); }
   /** Reads another page without taking the owner away from this one. */
   async aside(url, max, check = () => {}) {
-    const { targetId } = await this.call("Target.createTarget", { url, background: true });
-    this.behind.add(targetId);
+    let targetId;
+    this.making++;
+    try { ({ targetId } = await this.call("Target.createTarget", { url, background: true })); this.behind.add(targetId); } finally { this.making--; }
     try { const t = await this.loaded(targetId, 15000); if (!t) throw new Error("Target closed"); check(t); return await this.read(targetId, max); } finally { await this.close(targetId).catch(() => {}); this.behind.delete(targetId); }
   }
+  /** A browser for tests says so to every web site, and gets no further where they want to see a human. */
+  async isTest() { try { return (await this.call("Browser.getBrowserCommandLine")).arguments.includes("--enable-automation"); } catch { return false; } } // others do not answer this
   stop() { this.ws?.close(); }
 }
 /** The page in between, where a web site finds out whether a human is there. */
